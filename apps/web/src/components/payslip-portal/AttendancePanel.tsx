@@ -11,7 +11,13 @@ import {
   type PayrollAttendanceSource,
   type PayrollAttendanceTodayPayload,
 } from "@/lib/payslip-portal/types";
-import { getCurrentLocation, getGeolocationGuidance, type GeolocationResult } from "@/lib/payslip-portal/geolocation";
+import {
+  GEOLOCATION_ATTENDANCE_MAX_ACCURACY_M,
+  getCurrentLocation,
+  getGeolocationGuidance,
+  getPreciseLocationGuidance,
+  type GeolocationResult,
+} from "@/lib/payslip-portal/geolocation";
 import { compressSelfie } from "@/lib/payslip-portal/selfie-compress";
 
 const BRAND_GRADIENT = { background: "linear-gradient(90deg, #dc4f78 0%, #dc527a 100%)" };
@@ -519,9 +525,17 @@ function CaptureSheet({
       const selfie = await compressSelfie(video);
       stopCamera();
       const location = await (locationRef.current ?? getCurrentLocation());
-      if (location.ok === false) {
-        const failure = location as Extract<GeolocationResult, { ok: false }>;
-        setProblem({ title: failure.message, detail: failure.guidance || getGeolocationGuidance(navigator.userAgent) });
+      const coarse = location.ok === true && location.point.accuracyM > GEOLOCATION_ATTENDANCE_MAX_ACCURACY_M;
+      if (location.ok === false || coarse) {
+        if (location.ok === false) {
+          const failure = location as Extract<GeolocationResult, { ok: false }>;
+          setProblem({ title: failure.message, detail: failure.guidance || getGeolocationGuidance(navigator.userAgent) });
+        } else {
+          setProblem({
+            title: `Vị trí chưa đủ chính xác (sai số khoảng ${Math.round(location.point.accuracyM)} m, cần dưới ${GEOLOCATION_ATTENDANCE_MAX_ACCURACY_M} m).`,
+            detail: getPreciseLocationGuidance(navigator.userAgent),
+          });
+        }
         setState("ready");
         locationRef.current = getCurrentLocation();
         // Re-open the camera for the retry.

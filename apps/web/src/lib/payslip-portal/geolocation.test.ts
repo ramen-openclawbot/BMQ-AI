@@ -99,3 +99,40 @@ test("Chrome desktop and Chrome Android get distinct guidance", () => {
   assert.match(android, /Cài đặt trang/);
   assert.notEqual(desktop, android);
 });
+
+test("watch mode waits past a coarse first fix and stops at a precise one", async () => {
+  const cleared: number[] = [];
+  const deps: GeolocationDeps = {
+    isSecureContext: true,
+    protocol: "https:",
+    geolocation: {
+      getCurrentPosition: () => assert.fail("watchPosition must be preferred"),
+      watchPosition: (success) => {
+        success({ coords: { latitude: 10.7, longitude: 106.6, accuracy: 900 } });
+        setTimeout(() => success({ coords: { latitude: 10.75, longitude: 106.65, accuracy: 12 } }), 5);
+        return 7;
+      },
+      clearWatch: (id) => cleared.push(id),
+    },
+  };
+  const result = await getCurrentLocation(deps);
+  assert.deepEqual(result.ok ? result.point : null, { latitude: 10.75, longitude: 106.65, accuracyM: 12 });
+  assert.deepEqual(cleared, [7]);
+});
+
+test("watch mode fails at once when permission is denied", async () => {
+  const result = await getCurrentLocation({
+    isSecureContext: true,
+    protocol: "https:",
+    geolocation: {
+      getCurrentPosition: () => undefined,
+      watchPosition: (_success, error) => {
+        error({ code: 1 });
+        return 3;
+      },
+      clearWatch: () => undefined,
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.ok === false ? (result as Extract<typeof result, { ok: false }>).reasonCode : null, "permission_denied");
+});

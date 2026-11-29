@@ -5,6 +5,10 @@
 // codes and actionable Vietnamese guidance for Chrome desktop/Android.
 
 export const GEOLOCATION_TIMEOUT_MS = 15_000;
+/** Stop waiting as soon as a fix is at least this precise. */
+export const GEOLOCATION_GOOD_ACCURACY_M = 30;
+/** The server rejects attendance fixes worse than this (PAYROLL_ATTENDANCE_MAX_ACCURACY_M). */
+export const GEOLOCATION_ATTENDANCE_MAX_ACCURACY_M = 100;
 
 export type GeolocationReasonCode =
   | "insecure_context"
@@ -38,6 +42,12 @@ export interface GeolocationDeps {
       error: (error: BrowserPositionError) => void,
       options?: PositionOptions,
     ): void;
+    watchPosition?(
+      success: (position: BrowserPosition) => void,
+      error: (error: BrowserPositionError) => void,
+      options?: PositionOptions,
+    ): number;
+    clearWatch?(id: number): void;
   } | null;
   isSecureContext?: boolean;
   protocol?: string;
@@ -92,6 +102,21 @@ function failure(
   return { ok: false, reasonCode, message, guidance: getGeolocationGuidance(userAgent) };
 }
 
+/**
+ * Shown when the phone only gives a coarse (network) position. It almost
+ * always means "precise location" is off for the browser, not a bad signal.
+ */
+export function getPreciseLocationGuidance(userAgent: string): string {
+  const ua = String(userAgent || "");
+  if (/iPhone|iPad|iPod/i.test(ua)) {
+    return "Trên iPhone: Cài đặt → Quyền riêng tư & Bảo mật → Dịch vụ định vị → Safari (hoặc Zalo nếu mở link trong Zalo) → chọn “Khi dùng ứng dụng” và bật “Vị trí chính xác”. Đứng ngoài trời 10 giây rồi thử lại.";
+  }
+  if (/Android/i.test(ua)) {
+    return "Trên Android: bật Vị trí, vào Cài đặt → Vị trí → bật “Độ chính xác vị trí của Google”; trong Chrome cho phép Vị trí và chọn “Vị trí chính xác”. Nên mở link bằng Chrome thay vì trong Zalo. Đứng ngoài trời 10 giây rồi thử lại.";
+  }
+  return "Bật “Vị trí chính xác” cho trình duyệt trong cài đặt điện thoại, đứng ngoài trời 10 giây rồi thử lại.";
+}
+
 export function mapGeolocationErrorCode(errorCode: number): GeolocationReasonCode {
   if (errorCode === 1) return "permission_denied";
   if (errorCode === 3) return "timeout";
@@ -125,8 +150,46 @@ export function getCurrentLocation(deps: GeolocationDeps = defaultDeps()): Promi
       resolve(result);
     };
 
+    const geolocation = deps.geolocation!;
+    // Phones often return a coarse network fix first and the GPS fix a few
+    // seconds later: watch until the fix is good enough, then keep the best.
+    if (typeof geolocation.watchPosition === "function" && typeof geolocation.clearWatch === "function") {
+      let best: GeolocationPoint | null = null;
+      let watchId: number | null = null;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const done = (result: GeolocationResult) => {
+        if (timer) clearTimeout(timer);
+        if (watchId !== null) geolocation.clearWatch!(watchId);
+        finish(result);
+      };
+      timer = setTimeout(() => {
+        done(best ? { ok: true, point: best } : failure("timeout", ERROR_MESSAGES.timeout, userAgent));
+      }, GEOLOCATION_TIMEOUT_MS);
+      try {
+        watchId = geolocation.watchPosition(
+          (position) => {
+            const { latitude, longitude, accuracy } = position.coords;
+            if (![latitude, longitude, accuracy].every((value) => Number.isFinite(value))) return;
+            if (!best || accuracy < best.accuracyM) best = { latitude, longitude, accuracyM: accuracy };
+            if (accuracy <= GEOLOCATION_GOOD_ACCURACY_M) done({ ok: true, point: best });
+          },
+          (error) => {
+            const reasonCode = mapGeolocationErrorCode(Number(error?.code));
+            // Permission problems are final; anything else keeps waiting for a
+            // fix until the timeout, which returns the best fix seen.
+            if (reasonCode === "permission_denied") done(failure(reasonCode, ERROR_MESSAGES[reasonCode], userAgent));
+          },
+          { enableHighAccuracy: true, timeout: GEOLOCATION_TIMEOUT_MS, maximumAge: 0 },
+        );
+        if (settled && watchId !== null) geolocation.clearWatch!(watchId);
+      } catch {
+        done(failure("position_unavailable", ERROR_MESSAGES.position_unavailable, userAgent));
+      }
+      return;
+    }
+
     try {
-      deps.geolocation!.getCurrentPosition(
+      geolocation.getCurrentPosition(
         (position) => {
           const { latitude, longitude, accuracy } = position.coords;
           if (![latitude, longitude, accuracy].every((value) => Number.isFinite(value))) {
