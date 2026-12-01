@@ -260,6 +260,9 @@ export function describeDbError(error: unknown): string {
       if (message.includes("duplicate_employee_day")) {
         return "Trùng ngày chấm công của cùng một nhân viên trong file.";
       }
+      if (message.includes("phone_normalized")) {
+        return "Số điện thoại này đã gắn với một nhân viên khác. Mỗi số chỉ dùng cho một người.";
+      }
       return "Dữ liệu đã tồn tại (trùng khoá duy nhất).";
     case "23503":
       return "Kỳ lương hoặc dữ liệu liên quan không tồn tại.";

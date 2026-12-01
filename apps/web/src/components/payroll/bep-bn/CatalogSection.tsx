@@ -515,6 +515,9 @@ function EmployeeDialog({
   };
   const [form, setForm] = useState<EmployeeForm>(freshForm);
   const [codeAuto, setCodeAuto] = useState(!employee);
+  // A new employee whose row was saved but whose phone/shift failed: a retry
+  // must update that row, not report the code as a duplicate.
+  const [savedCode, setSavedCode] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   // Login phone + on/off are shared across periods (payroll_bn_employee_contacts).
@@ -529,6 +532,7 @@ function EmployeeDialog({
     if (open) {
       setForm(freshForm());
       setCodeAuto(!employee);
+      setSavedCode(null);
       setTouched(false);
       setPhone(contact ? displayPhone(contact.phone) : "");
       setLoginActive(contact?.active ?? true);
@@ -546,7 +550,7 @@ function EmployeeDialog({
     allowance: parseAmount(form.allowance),
     deliveryUnitBase: parseAmount(form.deliveryUnitBase),
   };
-  const duplicate = !employee && data.employees.some((item) => item.code === form.code.trim());
+  const duplicate = !employee && form.code.trim() !== savedCode && data.employees.some((item) => item.code === form.code.trim());
   const errors = {
     code: form.code.trim() === "" ? "Nhập mã chấm công." : duplicate ? "Mã này đã có trong kỳ." : null,
     name: form.name.trim() === "" ? "Nhập họ tên." : null,
@@ -593,6 +597,7 @@ function EmployeeDialog({
 
     // Login phone is saved after the employee row; a phone error keeps the dialog open.
     const code = form.code.trim();
+    if (!employee) setSavedCode(code);
     const trimmedPhone = phone.trim();
     const phoneChanged = contact
       ? trimmedPhone.replace(/\D/g, "") !== displayPhone(contact.phone).replace(/\D/g, "") || loginActive !== contact.active
