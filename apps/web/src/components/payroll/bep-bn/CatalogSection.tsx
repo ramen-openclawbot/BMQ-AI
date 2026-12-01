@@ -23,6 +23,7 @@ import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import type { EmploymentType, PayrollEmployee, PayrollGroup } from "@/lib/payroll-bn/types.ts";
+import { nextEmployeeCode } from "@/lib/payroll-bn/next-employee-code.ts";
 import { summarizeCatalog, type CatalogEmployeeSummary } from "@/lib/payroll-bn/catalog-summary.ts";
 import type { BepBnDataSource, BepBnEmployeeContact, BepBnPeriodData } from "./types";
 import { formatAdjustmentValue } from "./format";
@@ -501,7 +502,19 @@ function EmployeeDialog({
   payrollLocked?: boolean;
 }) {
   const { toast } = useToast();
-  const [form, setForm] = useState<EmployeeForm>(() => toForm(employee));
+  // New employee: suggest the next free code; it follows the group until the
+  // user types a code of their own.
+  const usedCodes = [
+    ...data.employees.map((item) => item.code),
+    ...source.previousEmployees.map((item) => item.code),
+    ...source.contacts.map((item) => item.employeeCode),
+  ];
+  const freshForm = () => {
+    const base = toForm(employee);
+    return employee ? base : { ...base, code: nextEmployeeCode(base.group, usedCodes) };
+  };
+  const [form, setForm] = useState<EmployeeForm>(freshForm);
+  const [codeAuto, setCodeAuto] = useState(!employee);
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   // Login phone + on/off are shared across periods (payroll_bn_employee_contacts).
@@ -514,7 +527,8 @@ function EmployeeDialog({
   if (open !== lastOpen) {
     setLastOpen(open);
     if (open) {
-      setForm(toForm(employee));
+      setForm(freshForm());
+      setCodeAuto(!employee);
       setTouched(false);
       setPhone(contact ? displayPhone(contact.phone) : "");
       setLoginActive(contact?.active ?? true);
@@ -624,7 +638,11 @@ function EmployeeDialog({
           <fieldset disabled={payrollLocked} className="contents">
           <div className="space-y-2">
             <Label htmlFor="bep-bn-emp-code">Mã chấm công</Label>
-            <Input id="bep-bn-emp-code" value={form.code} disabled={Boolean(employee)} onChange={(event) => set("code", event.target.value)} placeholder="00001" />
+            <Input id="bep-bn-emp-code" value={form.code} disabled={Boolean(employee)} onChange={(event) => {
+              set("code", event.target.value);
+              setCodeAuto(false);
+            }} placeholder="00001" />
+            {!employee && codeAuto ? <p className="text-xs text-muted-foreground">Mã tự tạo, sửa được nếu cần.</p> : null}
             {show(errors.code)}
           </div>
           <div className="space-y-2">
@@ -636,6 +654,7 @@ function EmployeeDialog({
             <Label htmlFor="bep-bn-emp-group">Nhóm</Label>
             <Select value={form.group} onValueChange={(value) => {
               set("group", value as PayrollGroup);
+              if (!employee && codeAuto) set("code", nextEmployeeCode(value as PayrollGroup, usedCodes));
               if (value === "Giao hàng") set("employmentType", "delivery");
               else if (form.employmentType === "delivery") set("employmentType", "official");
             }}>
