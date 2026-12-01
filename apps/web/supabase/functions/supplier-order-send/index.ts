@@ -514,6 +514,15 @@ Deno.serve(async (req) => {
         ? (catalog.prepay as Record<string, unknown>)
         : null;
       const prepayRecent = Boolean(prepayRow?.recent_submission);
+      // Pay-before-delivery suppliers (owner 01/12): placing an order submits
+      // the NEW order's payment request, never an older unpaid one.
+      let payBeforeDelivery = false;
+      try {
+        const flag = await admin.from("suppliers").select("pay_before_delivery").eq("id", supplierId).maybeSingle();
+        payBeforeDelivery = (flag.data as { pay_before_delivery?: boolean } | null)?.pay_before_delivery === true;
+      } catch {
+        payBeforeDelivery = false;
+      }
       const catalogLocations = readCatalogLocations(catalog);
       const catalogItemNames = readCatalogItemNames(catalog);
       const deliveryProfiles = await readDeliveryProfiles(admin);
@@ -609,8 +618,10 @@ Deno.serve(async (req) => {
             subtotal,
             vat_amount: vatAmount,
             total,
-            prepay: prepayRow && !prepayRecent ? prepayRow : null,
-            prepay_reason: prepayRow ? (prepayRecent ? "recent" : null) : "none",
+            prepay: !payBeforeDelivery && prepayRow && !prepayRecent ? prepayRow : null,
+            prepay_reason: payBeforeDelivery
+              ? "pay_before_delivery"
+              : prepayRow ? (prepayRecent ? "recent" : null) : "none",
           },
           200,
           "preview",
@@ -777,6 +788,7 @@ Deno.serve(async (req) => {
           receipt_number: string | null;
           request_number: string | null;
         } | null = null;
+        let queuedPayment: { id: string; request_number: string } | null = null;
         try {
           const queued = await admin.rpc("supplier_order_open_receipt_queue", {
             p_request_id: orderRequestId,
@@ -784,6 +796,12 @@ Deno.serve(async (req) => {
           });
           if (!queued.error && queued.data) {
             const queue = queued.data as Record<string, unknown>;
+            if (queue.payment_request_id) {
+              queuedPayment = {
+                id: String(queue.payment_request_id),
+                request_number: String(queue.request_number ?? ""),
+              };
+            }
             if (queue.receipt_number || queue.request_number) {
               receipt = {
                 receipt_number: queue.receipt_number
@@ -802,18 +820,25 @@ Deno.serve(async (req) => {
         // Gối đầu runs only after the order is recorded as sent. Failures are
         // recorded but never turn the sent order into an error.
         let prepayResult: Record<string, unknown> | null = null;
-        if (prepay) {
+        // Pay-before-delivery: always submit this order's own payment request.
+        const prepayTarget: Record<string, unknown> | null = payBeforeDelivery
+          ? (queuedPayment ? { id: queuedPayment.id, request_number: queuedPayment.request_number } : null)
+          : prepayRow;
+        const prepayTargetRecent = payBeforeDelivery ? false : prepayRecent;
+        if (prepay || payBeforeDelivery) {
           let prepayStatus = "skipped_none";
           let submissionId: string | null = null;
           let submissionNumber: string | null = null;
-          if (prepayRow) {
-            if (prepayRecent) {
+          if (prepayTarget) {
+            if (prepayTargetRecent) {
               prepayStatus = "skipped_recent";
             } else {
               try {
                 const submission = await userDb.rpc("create_payment_submission", {
-                  p_request_ids: [String(prepayRow.id ?? "")],
-                  p_note: `Gối đầu khi đặt ${String(created.po_number ?? "")} cho NCC`,
+                  p_request_ids: [String(prepayTarget.id ?? "")],
+                  p_note: payBeforeDelivery
+                    ? `Trả trước khi giao — ${String(created.po_number ?? "")}`
+                    : `Gối đầu khi đặt ${String(created.po_number ?? "")} cho NCC`,
                   p_idempotency_key: `supplier-order:${requestId}`,
                 });
                 if (submission.error) {
@@ -851,7 +876,7 @@ Deno.serve(async (req) => {
             await admin.rpc("record_supplier_order_prepay", {
               p_request_id: orderRequestId,
               p_status: prepayStatus,
-              p_pr_id: prepayRow ? String(prepayRow.id ?? "") : null,
+              p_pr_id: prepayTarget ? String(prepayTarget.id ?? "") : null,
               p_submission_id: submissionId,
             });
           } catch {
@@ -860,7 +885,7 @@ Deno.serve(async (req) => {
 
           prepayResult = {
             status: prepayStatus,
-            request_number: prepayRow ? String(prepayRow.request_number ?? "") : null,
+            request_number: prepayTarget ? String(prepayTarget.request_number ?? "") : null,
             submission_number: submissionNumber,
           };
         }

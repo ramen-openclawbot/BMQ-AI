@@ -688,8 +688,15 @@ function SupplierEmailEditor({ supplierId, onToast }: { supplierId: string; onTo
   );
 }
 
-function PrepayChoice({ catalog, checked, onChange }: { catalog: SupplierOrderCatalog; checked: boolean; onChange: (value: boolean) => void }) {
+function PrepayChoice({ catalog, checked, onChange, payBeforeDelivery }: { catalog: SupplierOrderCatalog; checked: boolean; onChange: (value: boolean) => void; payBeforeDelivery?: boolean }) {
   const pr = catalog.prepay;
+  if (payBeforeDelivery) {
+    return (
+      <p className="d3-so-prepay is-none" data-bmq-so-prepay="pay-before-delivery">
+        Nhà cung cấp trả trước khi giao: gửi đơn xong, app tự trình chi gấp phiếu chi của chính đơn này.
+      </p>
+    );
+  }
   if (!pr) {
     return <p className="d3-so-prepay is-none" data-bmq-so-prepay="none">Gối đầu: nhà cung cấp này không có phiếu chi nào đang chờ trả.</p>;
   }
@@ -784,7 +791,16 @@ function SupplierPanel({ supplierId, onToast, onBack }: { supplierId: string; on
   const vat = amounts.vatAmount;
   const total = amounts.total;
   const blockers = data?.blockers ?? [];
-  const usePrepay = Boolean(prepay && data?.prepay && !data.prepay.recentSubmission);
+  // Owner 01/12: a pay-before-delivery supplier always pays the new order, never an old phiếu.
+  const payBeforeDelivery = useQuery({
+    queryKey: ["supplier-pay-before-delivery", supplierId],
+    enabled: !!supplierId,
+    queryFn: async () => {
+      const { data: row } = await supabase.from("suppliers").select("pay_before_delivery").eq("id", supplierId).maybeSingle();
+      return (row as { pay_before_delivery?: boolean } | null)?.pay_before_delivery === true;
+    },
+  }).data === true;
+  const usePrepay = Boolean(!payBeforeDelivery && prepay && data?.prepay && !data.prepay.recentSubmission);
 
   const scrollTop = () => top.current?.scrollIntoView({ block: "start", behavior: "smooth" });
   const body = () => ({
@@ -936,7 +952,7 @@ function SupplierPanel({ supplierId, onToast, onBack }: { supplierId: string; on
                 <textarea className="d3-kho-notearea" rows={2} maxLength={500} value={note} onChange={(event) => setNote(event.target.value)}
                   placeholder="Ví dụ: giao trước 10h sáng" data-bmq-so-note />
               </label>
-              <PrepayChoice catalog={data} checked={prepay} onChange={setPrepay} />
+              <PrepayChoice catalog={data} checked={prepay} onChange={setPrepay} payBeforeDelivery={payBeforeDelivery} />
               {blockers.length ? (
                 <ul className="d3-kho-error d3-kho-order-blockers" data-bmq-so-blockers>
                   {blockers.map((code) => <li key={code}>{blockerLabel(code)}</li>)}
@@ -991,7 +1007,7 @@ function SupplierPanel({ supplierId, onToast, onBack }: { supplierId: string; on
               </div>
               <div>
                 <dt>Gối đầu</dt>
-                <dd>{usePrepay && shown.prepay ? `Trình chi gấp ${shown.prepay.requestNumber} · ${formatVnd(shown.prepay.remaining ?? shown.prepay.totalAmount)}` : "Không trình chi"}</dd>
+                <dd>{payBeforeDelivery ? "Trình chi gấp phiếu của đơn này (NCC trả trước)" : usePrepay && shown.prepay ? `Trình chi gấp ${shown.prepay.requestNumber} · ${formatVnd(shown.prepay.remaining ?? shown.prepay.totalAmount)}` : "Không trình chi"}</dd>
               </div>
             </dl>
             <EmailFrame html={shown.html} title={`Email đặt hàng gửi ${supplierName}`} />
