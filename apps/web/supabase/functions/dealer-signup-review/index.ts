@@ -67,10 +67,11 @@ async function authenticate(req: Request): Promise<DealerSignupReviewActor> {
     return data === true;
   };
 
-  const [crmView, crmEdit, accountingEdit] = await Promise.all([
+  const [crmView, crmEdit, accountingEdit, paymentRequestsEdit] = await Promise.all([
     permission("crm", "view"),
     permission("crm", "edit"),
     permission("accounting", "edit"),
+    permission("payment_requests", "edit"),
   ]);
 
   return {
@@ -79,6 +80,7 @@ async function authenticate(req: Request): Promise<DealerSignupReviewActor> {
     crmView,
     crmEdit,
     accountingEdit,
+    paymentRequestsEdit,
   };
 }
 

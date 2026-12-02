@@ -2786,7 +2786,7 @@ export default function MiniCrm() {
           canView={canViewKioskAdmin}
           canReview={canEditKioskAdmin}
           canUploadContract={canEditKioskAdmin || canEditModule("accounting")}
-          canConfirmPayment={isOwner || canEditModule("accounting")}
+          canConfirmPayment={isOwner || canEditModule("payment_requests")}
           canEditPaymentSettings={isOwner}
         />
       )}

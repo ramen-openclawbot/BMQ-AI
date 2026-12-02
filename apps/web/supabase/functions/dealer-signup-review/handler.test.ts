@@ -165,6 +165,7 @@ const OWNER: DealerSignupReviewActor = {
   crmView: true,
   crmEdit: true,
   accountingEdit: true,
+  paymentRequestsEdit: false,
 };
 
 const CRM_VIEW: DealerSignupReviewActor = {
@@ -173,6 +174,7 @@ const CRM_VIEW: DealerSignupReviewActor = {
   crmView: true,
   crmEdit: false,
   accountingEdit: false,
+  paymentRequestsEdit: false,
 };
 
 const ACCOUNTING: DealerSignupReviewActor = {
@@ -181,6 +183,16 @@ const ACCOUNTING: DealerSignupReviewActor = {
   crmView: false,
   crmEdit: false,
   accountingEdit: true,
+  paymentRequestsEdit: false,
+};
+
+const PAYMENT_REQUESTS: DealerSignupReviewActor = {
+  userId: "user-payment-requests",
+  isOwner: false,
+  crmView: false,
+  crmEdit: false,
+  accountingEdit: false,
+  paymentRequestsEdit: true,
 };
 
 function makeDeps(
@@ -687,6 +699,7 @@ const CRM_EDIT: DealerSignupReviewActor = {
   crmView: true,
   crmEdit: true,
   accountingEdit: false,
+  paymentRequestsEdit: false,
 };
 
 const PAYMENT_SETTINGS: DealerSignupPaymentSettings = {
@@ -698,13 +711,13 @@ const PAYMENT_SETTINGS: DealerSignupPaymentSettings = {
   transfer_note_template: "BMQ {application_code}",
 };
 
-test("accounting or owner confirms a submitted slip and activates the dealer once", async () => {
+test("payment_requests edit or owner confirms a submitted slip and activates the dealer once", async () => {
   const store = new MemoryStore();
   store.app = application({
     status: "slip_submitted",
     crm_customer_id: "crm-customer-1",
   });
-  const deps = makeDeps(store, { authenticate: async () => ACCOUNTING });
+  const deps = makeDeps(store, { authenticate: async () => PAYMENT_REQUESTS });
 
   const response = await handleDealerSignupReview(
     post("confirm_payment", { application_id: APP_ID }),
@@ -718,7 +731,7 @@ test("accounting or owner confirms a submitted slip and activates the dealer onc
   assert.equal(body.already_active, false);
   assert.equal(body.dealer_onboarding_status, "active");
   assert.equal(store.confirmCalls.length, 1);
-  assert.equal(store.confirmCalls[0].reviewerId, "user-accounting");
+  assert.equal(store.confirmCalls[0].reviewerId, "user-payment-requests");
 
   const ownerDeps = makeDeps(store, { authenticate: async () => OWNER });
   const owner = await handleDealerSignupReview(
@@ -753,11 +766,11 @@ test("confirming an already active application is idempotent", async () => {
   assert.equal(store.confirmCalls.length, 0);
 });
 
-test("confirm and reject_slip are denied to crm view/edit and require slip_submitted", async () => {
+test("confirm and reject_slip are denied to crm view/edit and accounting-only and require slip_submitted", async () => {
   const store = new MemoryStore();
   store.app = application({ status: "slip_submitted", crm_customer_id: "crm-customer-1" });
 
-  for (const actor of [CRM_VIEW, CRM_EDIT]) {
+  for (const actor of [CRM_VIEW, CRM_EDIT, ACCOUNTING]) {
     const deps = makeDeps(store, { authenticate: async () => actor });
     for (const action of ["confirm_payment", "reject_slip"]) {
       const response = await handleDealerSignupReview(
@@ -772,20 +785,67 @@ test("confirm and reject_slip are denied to crm view/edit and require slip_submi
   assert.equal(store.rejectSlipCalls.length, 0);
 
   store.app = application({ status: "approved_waiting_slip", crm_customer_id: "crm-customer-1" });
-  const accountingDeps = makeDeps(store, { authenticate: async () => ACCOUNTING });
+  const paymentRequestsDeps = makeDeps(store, { authenticate: async () => PAYMENT_REQUESTS });
   const wrongStatus = await handleDealerSignupReview(
     post("confirm_payment", { application_id: APP_ID }),
-    accountingDeps,
+    paymentRequestsDeps,
   );
   assert.equal(wrongStatus.status, 409);
   assert.equal((await wrongStatus.json()).code, "application_not_slip_submitted");
+});
+
+test("confirm_payment and reject_slip allow owner or payment_requests edit only", async () => {
+  const allowed = [
+    { actor: OWNER, label: "owner" },
+    { actor: PAYMENT_REQUESTS, label: "payment_requests_edit" },
+  ];
+  const denied = [
+    { actor: ACCOUNTING, label: "accounting_only" },
+    { actor: CRM_EDIT, label: "crm_edit" },
+  ];
+
+  for (const { actor, label } of allowed) {
+    for (const action of ["confirm_payment", "reject_slip"] as const) {
+      const store = new MemoryStore();
+      store.app = application({ status: "slip_submitted", crm_customer_id: "crm-customer-1" });
+      const deps = makeDeps(store, { authenticate: async () => actor });
+      const response = await handleDealerSignupReview(
+        post(action, { application_id: APP_ID, reason: "Số tiền chưa khớp" }),
+        deps,
+      );
+      assert.equal(response.status, 200, `${label}:${action}`);
+      if (action === "confirm_payment") {
+        assert.equal(store.confirmCalls.length, 1, `${label}:${action}`);
+        assert.equal(store.confirmCalls[0].reviewerId, actor.userId, `${label}:${action}`);
+      } else {
+        assert.equal(store.rejectSlipCalls.length, 1, `${label}:${action}`);
+        assert.equal(store.rejectSlipCalls[0].reviewerId, actor.userId, `${label}:${action}`);
+      }
+    }
+  }
+
+  for (const { actor, label } of denied) {
+    for (const action of ["confirm_payment", "reject_slip"] as const) {
+      const store = new MemoryStore();
+      store.app = application({ status: "slip_submitted", crm_customer_id: "crm-customer-1" });
+      const deps = makeDeps(store, { authenticate: async () => actor });
+      const response = await handleDealerSignupReview(
+        post(action, { application_id: APP_ID, reason: "Số tiền chưa khớp" }),
+        deps,
+      );
+      assert.equal(response.status, 403, `${label}:${action}`);
+      assert.equal((await response.json()).code, "forbidden", `${label}:${action}`);
+      assert.equal(store.confirmCalls.length, 0, `${label}:${action}`);
+      assert.equal(store.rejectSlipCalls.length, 0, `${label}:${action}`);
+    }
+  }
 });
 
 test("reject_slip requires a reason, rotates the link and emails the customer", async () => {
   const store = new MemoryStore();
   store.app = application({ status: "slip_submitted", crm_customer_id: "crm-customer-1" });
   store.paymentSettings = PAYMENT_SETTINGS;
-  const deps = makeDeps(store, { authenticate: async () => ACCOUNTING });
+  const deps = makeDeps(store, { authenticate: async () => PAYMENT_REQUESTS });
 
   const missing = await handleDealerSignupReview(
     post("reject_slip", { application_id: APP_ID }),
@@ -815,7 +875,7 @@ test("reject_slip requires a reason, rotates the link and emails the customer", 
   assert.equal(body.email_sent, true);
   assert.equal(store.rejectSlipCalls.length, 1);
   assert.match(store.rejectSlipCalls[0].newTokenHash, /^[0-9a-f]{64}$/);
-  assert.equal(store.rejectSlipCalls[0].reviewerId, "user-accounting");
+  assert.equal(store.rejectSlipCalls[0].reviewerId, "user-payment-requests");
   assert.equal(deps.mails.length, 1);
   assert.equal(deps.mails[0].to, "hong@example.test");
   assert.ok(deps.mails[0].text.includes("Số tiền chưa khớp"));
@@ -842,7 +902,7 @@ test("only owner can read or update the transfer settings", async () => {
   const store = new MemoryStore();
   store.paymentSettings = PAYMENT_SETTINGS;
 
-  for (const actor of [CRM_VIEW, CRM_EDIT, ACCOUNTING]) {
+  for (const actor of [CRM_VIEW, CRM_EDIT, ACCOUNTING, PAYMENT_REQUESTS]) {
     const deps = makeDeps(store, { authenticate: async () => actor });
     const get = await handleDealerSignupReview(post("get_payment_settings"), deps);
     assert.equal(get.status, 403, `get:${actor.userId}`);

@@ -40,6 +40,7 @@ export type DealerSignupReviewActor = {
   crmView: boolean;
   crmEdit: boolean;
   accountingEdit: boolean;
+  paymentRequestsEdit: boolean;
 };
 
 export type DealerSignupReviewEmail = {
@@ -158,8 +159,11 @@ function canUploadSignedContract(actor: DealerSignupReviewActor): boolean {
   return actor.isOwner || actor.crmEdit || actor.accountingEdit;
 }
 
+// Dealer payment confirmation is intentionally keyed to payment_requests/edit.
+// Accounting roles that need it must be granted that module permission; the
+// legacy accounting module is not consulted for these two actions.
 function canConfirmPayment(actor: DealerSignupReviewActor): boolean {
-  return actor.isOwner || actor.accountingEdit;
+  return actor.isOwner || actor.paymentRequestsEdit;
 }
 
 function canManagePaymentSettings(actor: DealerSignupReviewActor): boolean {
