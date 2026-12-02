@@ -659,8 +659,8 @@ function AddDestinationCard({ drivers, canEdit }: { drivers: PayrollEmployee[]; 
                 return (
                   <li key={hit.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium">{hit.customer_name}</p>
-                      {hit.address ? <p className="truncate text-xs text-muted-foreground">{hit.address}</p> : null}
+                      <p className="break-words text-sm font-medium leading-snug">{hit.customer_name}</p>
+                      {hit.address ? <p className="line-clamp-2 text-xs text-muted-foreground">{hit.address}</p> : null}
                     </div>
                     {hit.employee_code && hit.active ? <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-800">Đã gán</span> : null}
                     <DriverSelect drivers={drivers} value={chosen} disabled={!canEdit} label={`Tài xế cho ${hit.customer_name}`} onChange={(v) => setDriverFor((d) => ({ ...d, [hit.id]: v }))} />
@@ -736,8 +736,8 @@ function ExtraStopsCard({ drivers, canEdit }: { drivers: PayrollEmployee[]; canE
                 {(hits.data ?? []).map((hit) => (
                   <li key={hit.id}>
                     <button type="button" className="w-full px-3 py-2 text-left hover:bg-muted" onClick={() => { setPicked(hit); if (!driver && hit.employee_code) setDriver(hit.employee_code); }}>
-                      <p className="truncate text-sm font-medium">{hit.customer_name}</p>
-                      {hit.address ? <p className="truncate text-xs text-muted-foreground">{hit.address}</p> : null}
+                      <p className="break-words text-sm font-medium leading-snug">{hit.customer_name}</p>
+                      {hit.address ? <p className="line-clamp-2 text-xs text-muted-foreground">{hit.address}</p> : null}
                     </button>
                   </li>
                 ))}
@@ -756,10 +756,14 @@ function ExtraStopsCard({ drivers, canEdit }: { drivers: PayrollEmployee[]; canE
         {active.length > 0 ? (
           <ul className="divide-y rounded-lg border text-sm" data-delivery-extra-list>
             {active.map((row) => (
-              <li key={row.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
-                <span className="w-[92px] shrink-0 text-xs text-muted-foreground">{dayLabel(row.delivery_date).split(", ")[1]}</span>
-                <span className="min-w-0 flex-1 truncate font-medium">{row.destination_name}</span>
-                <span className="text-xs text-muted-foreground">{row.driver_name ?? row.employee_code}</span>
+              <li key={row.id} className="flex items-center gap-3 px-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <p className="break-words font-medium leading-snug">{row.destination_name}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {dayLabel(row.delivery_date).split(", ")[1]} · {row.driver_name ?? row.employee_code}
+                    {row.note ? ` · ${row.note}` : ""}
+                  </p>
+                </div>
                 {row.task_status === "completed" ? (
                   <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-800">Đã giao</span>
                 ) : (
