@@ -44,7 +44,26 @@ interface AdminAssignment {
   note: string | null;
   assigned: boolean;
   has_location: boolean;
+  weekdays?: number[] | null;
+  active?: boolean;
 }
+interface SearchHit { id: string; customer_name: string; address: string | null; employee_code: string | null; weekdays: number[] | null; active: boolean | null }
+interface ExtraStop {
+  id: string;
+  delivery_date: string;
+  destination_name: string;
+  employee_code: string;
+  driver_name: string | null;
+  units: number | string;
+  note: string | null;
+  task_status: string | null;
+  cancelled_at: string | null;
+}
+/** ISO weekdays 1 = Thứ Hai .. 7 = Chủ nhật. */
+const ISO_DAYS: { iso: number; short: string }[] = [
+  { iso: 1, short: "T2" }, { iso: 2, short: "T3" }, { iso: 3, short: "T4" }, { iso: 4, short: "T5" },
+  { iso: 5, short: "T6" }, { iso: 6, short: "T7" }, { iso: 7, short: "CN" },
+];
 interface DriverSetting { employee_code: string; base_units_per_day: number | string; active: boolean }
 interface UnitRow { employee_code: string; delivery_date: string; units: number | string }
 
@@ -77,6 +96,13 @@ function rpcError(error: { message?: string } | null): Error {
   if (message.includes("delivery_employee_not_in_catalogue")) return new Error("Người này chưa có trong Hồ sơ nhân viên nhóm Giao hàng.");
   if (message.includes("delivery_units_invalid")) return new Error("Công phải là bội của 0,25 (0; 0,25; 0,5…).");
   if (message.includes("insufficient_privilege")) return new Error("Bạn không có quyền thao tác này.");
+  if (message.includes("delivery_employee_required_for_weekdays")) return new Error("Chọn tài xế trước khi chọn thứ giao cố định.");
+  if (message.includes("delivery_extra_stop_exists")) return new Error("Điểm này đã có lịch giao thêm ngày đó.");
+  if (message.includes("delivery_extra_stop_date_invalid")) return new Error("Chỉ thêm được từ hôm nay đến 14 ngày tới.");
+  if (message.includes("delivery_extra_stop_task_completed")) return new Error("Điểm này đã giao xong ngày đó.");
+  if (message.includes("delivery_extra_stop_task_reopened")) return new Error("Điểm này đang được mở lại để giao lại; xử lý xong rồi thêm.");
+  if (message.includes("delivery_extra_stop_customer_inactive")) return new Error("Khách này đang ngưng hoạt động.");
+  if (message.includes("delivery_employee_required")) return new Error("Chọn tài xế.");
   return new Error(message || "Có lỗi, vui lòng thử lại.");
 }
 // Supabase types are generated before these RPCs exist; keep the call untyped.
@@ -347,14 +373,25 @@ function AssignView({ drivers, canEdit }: { drivers: PayrollEmployee[]; canEdit:
     },
   });
   const save = useMutation({
-    mutationFn: async (input: { row: AdminAssignment; employeeCode: string | null; units: number }) => {
-      const { error } = await rpc("upsert_delivery_assignment", {
-        p_customer_id: input.row.destination_customer_id,
-        p_employee_code: input.employeeCode,
-        p_units: input.units,
-        p_sort_order: input.row.sort_order ?? 0,
-        p_note: input.row.note,
-      });
+    mutationFn: async (input: { row: AdminAssignment; employeeCode: string | null; units: number; weekdays?: number[] | null }) => {
+      const weekdays = input.weekdays !== undefined ? input.weekdays : input.row.weekdays ?? null;
+      const { error } = input.employeeCode
+        ? await rpc("upsert_delivery_assignment_v2", {
+          p_customer_id: input.row.destination_customer_id,
+          p_employee_code: input.employeeCode,
+          p_units: input.units,
+          p_sort_order: input.row.sort_order ?? 0,
+          p_note: input.row.note,
+          p_weekdays: weekdays && weekdays.length > 0 ? weekdays : null,
+        })
+        // Clearing the driver also clears the standing weekdays on the server.
+        : await rpc("upsert_delivery_assignment", {
+          p_customer_id: input.row.destination_customer_id,
+          p_employee_code: null,
+          p_units: input.units,
+          p_sort_order: input.row.sort_order ?? 0,
+          p_note: input.row.note,
+        });
       if (error) throw rpcError(error);
     },
     onSuccess: () => {
@@ -425,11 +462,15 @@ function AssignView({ drivers, canEdit }: { drivers: PayrollEmployee[]; canEdit:
         </CardContent>
       </Card>
 
+      <AddDestinationCard drivers={drivers} canEdit={canEdit} />
+      <ExtraStopsCard drivers={drivers} canEdit={canEdit} />
+
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Phân công điểm giao</CardTitle>
           <CardDescription>
-            Các điểm có đơn trong 60 ngày qua. Đơn mới của điểm tự giao cho tài xế được chọn.
+            Các điểm có đơn trong 60 ngày qua và các điểm đã gán. Đơn mới của điểm tự giao cho tài xế được chọn.
+            Chọn thứ ở cột “Giao cố định” để app tự tạo điểm giao những ngày đó, kể cả khi không có đơn đại lý.
             {missing > 0 ? ` Còn ${missing} điểm chưa phân công.` : ""}
           </CardDescription>
         </CardHeader>
@@ -440,11 +481,12 @@ function AssignView({ drivers, canEdit }: { drivers: PayrollEmployee[]; canEdit:
             <p className="text-sm text-destructive">{assignments.error instanceof Error ? assignments.error.message : "Không tải được."}</p>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[640px] text-sm" data-delivery-assignments>
+              <table className="w-full min-w-[820px] text-sm" data-delivery-assignments>
                 <thead>
                   <tr className="border-b text-left text-xs text-muted-foreground">
                     <th className="px-2 py-2 font-medium">Điểm giao</th>
                     <th className="px-2 py-2 font-medium">Tài xế</th>
+                    <th className="px-2 py-2 font-medium">Giao cố định</th>
                     <th className="px-2 py-2 text-right font-medium">Công phát sinh</th>
                     <th className="px-2 py-2 font-medium">Vị trí</th>
                   </tr>
@@ -475,6 +517,14 @@ function AssignView({ drivers, canEdit }: { drivers: PayrollEmployee[]; canEdit:
                               ))}
                             </SelectContent>
                           </Select>
+                        </td>
+                        <td className="px-2 py-2">
+                          <WeekdayPicker
+                            value={row.weekdays ?? null}
+                            disabled={!canEdit || save.isPending || !row.employee_code}
+                            label={row.destination_name}
+                            onChange={(next) => save.mutate({ row, employeeCode: row.employee_code, units: num(row.units), weekdays: next })}
+                          />
                         </td>
                         <td className="px-2 py-2 text-right">
                           <Input
@@ -511,6 +561,216 @@ function AssignView({ drivers, canEdit }: { drivers: PayrollEmployee[]; canEdit:
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+function WeekdayPicker({ value, disabled, label, onChange }: { value: number[] | null; disabled: boolean; label: string; onChange: (next: number[] | null) => void }) {
+  const set = new Set(value ?? []);
+  return (
+    <div className="flex gap-1" role="group" aria-label={`Thứ giao cố định của ${label}`} data-delivery-weekdays>
+      {ISO_DAYS.map((day) => {
+        const on = set.has(day.iso);
+        return (
+          <button
+            key={day.iso}
+            type="button"
+            disabled={disabled}
+            aria-pressed={on}
+            onClick={() => {
+              const next = new Set(set);
+              if (on) next.delete(day.iso); else next.add(day.iso);
+              const list = [...next].sort((a, b) => a - b);
+              onChange(list.length > 0 ? list : null);
+            }}
+            className={cn(
+              "h-8 w-8 rounded-md border text-xs font-semibold transition-colors disabled:opacity-40",
+              on ? "border-primary bg-primary text-primary-foreground" : "bg-background text-muted-foreground hover:bg-muted",
+            )}
+          >
+            {day.short}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function useDestinationSearch(query: string) {
+  const trimmed = query.trim();
+  return useQuery({
+    queryKey: ["delivery-admin", "search", trimmed],
+    enabled: trimmed.length >= 2,
+    queryFn: async () => {
+      const { data, error } = await rpc("search_delivery_destinations", { p_query: trimmed, p_limit: 12 });
+      if (error) throw rpcError(error);
+      return (Array.isArray(data) ? data : []) as SearchHit[];
+    },
+  });
+}
+
+function DriverSelect({ drivers, value, onChange, disabled, label }: { drivers: PayrollEmployee[]; value: string; onChange: (v: string) => void; disabled?: boolean; label: string }) {
+  return (
+    <Select value={value || UNASSIGNED} disabled={disabled} onValueChange={(v) => onChange(v === UNASSIGNED ? "" : v)}>
+      <SelectTrigger className="h-9 w-[170px]" aria-label={label}><SelectValue /></SelectTrigger>
+      <SelectContent>
+        <SelectItem value={UNASSIGNED}>— Chọn tài xế —</SelectItem>
+        {drivers.map((driver) => <SelectItem key={driver.code} value={driver.code}>{driver.name}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function AddDestinationCard({ drivers, canEdit }: { drivers: PayrollEmployee[]; canEdit: boolean }) {
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+  const [query, setQuery] = useState("");
+  const [driverFor, setDriverFor] = useState<Record<string, string>>({});
+  const hits = useDestinationSearch(query);
+  const add = useMutation({
+    mutationFn: async (input: { hit: SearchHit; driver: string }) => {
+      const { error } = await rpc("upsert_delivery_assignment_v2", {
+        p_customer_id: input.hit.id, p_employee_code: input.driver, p_units: 0, p_sort_order: 0, p_note: null, p_weekdays: input.hit.weekdays,
+      });
+      if (error) throw rpcError(error);
+    },
+    onSuccess: (_d, input) => {
+      void queryClient.invalidateQueries({ queryKey: ["delivery-admin"] });
+      toast({ title: "Đã gán điểm giao", description: `${input.hit.customer_name} — chọn thứ giao cố định ở bảng bên dưới.` });
+    },
+    onError: (error) => toast({ title: "Không gán được", description: error instanceof Error ? error.message : "", variant: "destructive" }),
+  });
+  return (
+    <Card data-delivery-add>
+      <CardHeader>
+        <CardTitle className="text-base">Thêm điểm giao</CardTitle>
+        <CardDescription>Tìm bất kỳ khách nào (kể cả khách không đặt đơn đại lý như XESG, Coopmart, Mầm non) và gán tài xế.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <Input placeholder="Gõ tên hoặc địa chỉ khách (ít nhất 2 chữ)" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Tìm khách để thêm điểm giao" />
+        {query.trim().length >= 2 ? (
+          hits.isLoading ? (
+            <div className="flex justify-center py-3"><Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /></div>
+          ) : (hits.data ?? []).length === 0 ? (
+            <p className="text-sm text-muted-foreground">Không tìm thấy khách.</p>
+          ) : (
+            <ul className="divide-y rounded-lg border">
+              {(hits.data ?? []).map((hit) => {
+                const chosen = driverFor[hit.id] ?? hit.employee_code ?? "";
+                return (
+                  <li key={hit.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium">{hit.customer_name}</p>
+                      {hit.address ? <p className="truncate text-xs text-muted-foreground">{hit.address}</p> : null}
+                    </div>
+                    {hit.employee_code && hit.active ? <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-800">Đã gán</span> : null}
+                    <DriverSelect drivers={drivers} value={chosen} disabled={!canEdit} label={`Tài xế cho ${hit.customer_name}`} onChange={(v) => setDriverFor((d) => ({ ...d, [hit.id]: v }))} />
+                    <Button size="sm" disabled={!canEdit || !chosen || add.isPending} onClick={() => add.mutate({ hit, driver: chosen })}>Gán</Button>
+                  </li>
+                );
+              })}
+            </ul>
+          )
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+function ExtraStopsCard({ drivers, canEdit }: { drivers: PayrollEmployee[]; canEdit: boolean }) {
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+  const today = ictToday();
+  const [query, setQuery] = useState("");
+  const [picked, setPicked] = useState<SearchHit | null>(null);
+  const [date, setDate] = useState(addDays(today, 1));
+  const [driver, setDriver] = useState("");
+  const [note, setNote] = useState("");
+  const hits = useDestinationSearch(picked ? "" : query);
+  const stops = useQuery({
+    queryKey: ["delivery-admin", "extra-stops", today],
+    queryFn: async () => {
+      const { data, error } = await rpc("list_delivery_extra_stops", { p_from: today, p_to: addDays(today, 14) });
+      if (error) throw rpcError(error);
+      return (Array.isArray(data) ? data : []) as ExtraStop[];
+    },
+  });
+  const add = useMutation({
+    mutationFn: async () => {
+      if (!picked) throw new Error("Chọn khách.");
+      const { error } = await rpc("add_delivery_extra_stop", { p_date: date, p_customer_id: picked.id, p_employee_code: driver, p_units: 0, p_note: note.trim() || null });
+      if (error) throw rpcError(error);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["delivery-admin"] });
+      toast({ title: "Đã thêm điểm giao 1 lần", description: date <= addDays(today, 1) ? "Tài xế thấy ngay trong app." : "Tài xế sẽ thấy vào ngày giao." });
+      setPicked(null); setQuery(""); setNote("");
+    },
+    onError: (error) => toast({ title: "Không thêm được", description: error instanceof Error ? error.message : "", variant: "destructive" }),
+  });
+  const cancel = useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await rpc("cancel_delivery_extra_stop", { p_id: id });
+      if (error) throw rpcError(error);
+    },
+    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ["delivery-admin"] }); toast({ title: "Đã huỷ điểm giao 1 lần" }); },
+    onError: (error) => toast({ title: "Không huỷ được", description: error instanceof Error ? error.message : "", variant: "destructive" }),
+  });
+  const active = (stops.data ?? []).filter((row) => !row.cancelled_at);
+  return (
+    <Card data-delivery-extra>
+      <CardHeader>
+        <CardTitle className="text-base">Điểm giao 1 lần</CardTitle>
+        <CardDescription>Giao thêm cho một ngày (ví dụ Mầm non ngày mai cho anh Chất). Hôm nay hoặc ngày mai thì tài xế thấy ngay.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {picked ? (
+          <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2">
+            <div className="min-w-0"><p className="truncate text-sm font-medium">{picked.customer_name}</p>{picked.address ? <p className="truncate text-xs text-muted-foreground">{picked.address}</p> : null}</div>
+            <Button variant="ghost" size="sm" onClick={() => setPicked(null)} aria-label="Bỏ chọn khách"><X className="h-4 w-4" /></Button>
+          </div>
+        ) : (
+          <>
+            <Input placeholder="Tìm khách (ít nhất 2 chữ)" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Tìm khách cho điểm giao 1 lần" />
+            {query.trim().length >= 2 && (hits.data ?? []).length > 0 ? (
+              <ul className="max-h-56 divide-y overflow-y-auto rounded-lg border">
+                {(hits.data ?? []).map((hit) => (
+                  <li key={hit.id}>
+                    <button type="button" className="w-full px-3 py-2 text-left hover:bg-muted" onClick={() => { setPicked(hit); if (!driver && hit.employee_code) setDriver(hit.employee_code); }}>
+                      <p className="truncate text-sm font-medium">{hit.customer_name}</p>
+                      {hit.address ? <p className="truncate text-xs text-muted-foreground">{hit.address}</p> : null}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Input type="date" className="h-9 w-[160px]" value={date} min={today} max={addDays(today, 14)} onChange={(e) => setDate(e.target.value)} aria-label="Ngày giao" />
+          <DriverSelect drivers={drivers} value={driver} disabled={!canEdit} label="Tài xế giao 1 lần" onChange={setDriver} />
+          <Input className="h-9 min-w-[160px] flex-1" placeholder="Ghi chú (không bắt buộc)" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} aria-label="Ghi chú điểm giao 1 lần" />
+          <Button disabled={!canEdit || !picked || !driver || !date || add.isPending} onClick={() => add.mutate()}>
+            {add.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Thêm"}
+          </Button>
+        </div>
+        {active.length > 0 ? (
+          <ul className="divide-y rounded-lg border text-sm" data-delivery-extra-list>
+            {active.map((row) => (
+              <li key={row.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
+                <span className="w-[92px] shrink-0 text-xs text-muted-foreground">{dayLabel(row.delivery_date).split(", ")[1]}</span>
+                <span className="min-w-0 flex-1 truncate font-medium">{row.destination_name}</span>
+                <span className="text-xs text-muted-foreground">{row.driver_name ?? row.employee_code}</span>
+                {row.task_status === "completed" ? (
+                  <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-800">Đã giao</span>
+                ) : (
+                  <Button variant="ghost" size="sm" disabled={!canEdit || cancel.isPending} onClick={() => cancel.mutate(row.id)}>Huỷ</Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </CardContent>
+    </Card>
   );
 }
 

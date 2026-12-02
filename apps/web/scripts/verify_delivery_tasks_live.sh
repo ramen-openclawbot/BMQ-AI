@@ -4,7 +4,10 @@
 # Concatenates:
 #   begin;
 #   <the delivery_tasks migration>
+#   <the driver_note migration>
+#   <the standing/extra-stops migration>
 #   <body-only supabase/tests/delivery_tasks_dryrun.sql>
+#   <body-only supabase/tests/delivery_standing_extra_stops_dryrun.sql>
 #   rollback;
 # into one temporary SQL file and runs it through the linked Supabase project.
 # Every object is created inside a transaction that is always rolled back. After
@@ -16,24 +19,24 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIGRATION="$ROOT/supabase/migrations/20261125170000_delivery_tasks.sql"
 MIGRATION_NOTE="$ROOT/supabase/migrations/20261127120000_delivery_task_driver_note.sql"
+MIGRATION_STANDING="$ROOT/supabase/migrations/20261202150000_delivery_standing_and_extra_stops.sql"
 CHECK="$ROOT/supabase/tests/delivery_tasks_dryrun.sql"
+CHECK_STANDING="$ROOT/supabase/tests/delivery_standing_extra_stops_dryrun.sql"
 PROJECT_REF="cxntbdvfsikwmitapony"
 
-for file in "$MIGRATION" "$MIGRATION_NOTE" "$CHECK"; do
+for file in "$MIGRATION" "$MIGRATION_NOTE" "$MIGRATION_STANDING" "$CHECK" "$CHECK_STANDING"; do
   if [[ ! -f "$file" ]]; then
     echo "ERROR: missing $file" >&2
     exit 1
   fi
 done
 
-if grep -Eq '^[[:space:]]*(begin|commit|rollback)[[:space:]]*;' "$MIGRATION"; then
-  echo "ERROR: migration $MIGRATION must not contain BEGIN/COMMIT/ROLLBACK" >&2
-  exit 1
-fi
-if grep -Eq '^[[:space:]]*(begin|commit|rollback)[[:space:]]*;' "$CHECK"; then
-  echo "ERROR: check file must not contain BEGIN/COMMIT/ROLLBACK" >&2
-  exit 1
-fi
+for file in "$MIGRATION" "$MIGRATION_STANDING" "$CHECK" "$CHECK_STANDING"; do
+  if grep -Eq '^[[:space:]]*(begin|commit|rollback)[[:space:]]*;' "$file"; then
+    echo "ERROR: $file must not contain BEGIN/COMMIT/ROLLBACK" >&2
+    exit 1
+  fi
+done
 
 TMP_FILE="$(mktemp "${TMPDIR:-/tmp}/delivery_tasks.XXXXXX.sql")"
 cleanup() {
@@ -47,7 +50,11 @@ trap cleanup EXIT
   echo
   cat "$MIGRATION_NOTE"
   printf '\n'
+  cat "$MIGRATION_STANDING"
+  printf '\n'
   cat "$CHECK"
+  printf '\n'
+  cat "$CHECK_STANDING"
   printf '\n%s\n' 'rollback;'
 } > "$TMP_FILE"
 
@@ -59,7 +66,15 @@ select
   coalesce(to_regclass('public.delivery_driver_setting_history')::text, '') as setting_history_table,
   coalesce(to_regclass('public.delivery_destination_assignments')::text, '') as assignments_table,
   coalesce(to_regclass('public.delivery_tasks')::text, '') as tasks_table,
+  coalesce(to_regclass('public.delivery_extra_stops')::text, '') as extra_stops_table,
   coalesce(to_regclass('public.payroll_bn_delivery_extras')::text, '') as extras_table,
+  (
+    select count(*)
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'delivery_destination_assignments'
+      and column_name = 'weekdays'
+  ) as weekdays_column,
   (
     select count(*)
     from information_schema.columns
@@ -104,7 +119,13 @@ select
       'complete_delivery_task',
       'payroll_bn_guard_delivery_extra',
       'payroll_bn_is_delivery_employee',
-      'payroll_bn_set_delivery_extra_author'
+      'payroll_bn_set_delivery_extra_author',
+      'upsert_delivery_assignment_v2',
+      'add_delivery_extra_stop',
+      'cancel_delivery_extra_stop',
+      'list_delivery_extra_stops',
+      'search_delivery_destinations',
+      'delivery_extra_stops_guard_employee'
     )
   ) as delivery_functions,
   (select count(*) from public.mini_crm_customers) as customer_count,
