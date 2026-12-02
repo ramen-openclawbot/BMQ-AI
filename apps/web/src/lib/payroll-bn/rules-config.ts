@@ -37,6 +37,15 @@ export interface OfficialOvertimeRule {
   minimumMinutes: number;
 }
 
+/** 2026-12-01 — trừ lương đi trễ cho nhân viên full-time. */
+export interface LateDeductionRule {
+  enabled: boolean;
+  /** Attendance rows before this date never deduct (old periods unchanged). */
+  effectiveFrom: string;
+  /** Paid hours in a standard day; per-minute rate = salary / (days × hours × 60). */
+  hoursPerDay: number;
+}
+
 export interface RulesConfig {
   /** H1 — count attendance days. */
   attendanceDays: boolean;
@@ -56,6 +65,8 @@ export interface RulesConfig {
   leftInPeriodNoExtras: boolean;
   /** Hours in a standard working day, used for overtime threshold. */
   standardHoursPerDay: number;
+  /** 2026-12-01 — late-minute deduction for non part-time employees. */
+  lateDeduction: LateDeductionRule;
 }
 
 // Q2/Q3 confirmed by the owner/HR on 2026-10-08: a part-time 8h shift loses the
@@ -72,6 +83,7 @@ export const DEFAULT_RULES_CONFIG: RulesConfig = {
   holidayWorkDouble: true,
   leftInPeriodNoExtras: true,
   standardHoursPerDay: 8,
+  lateDeduction: { enabled: true, effectiveFrom: "2026-12-01", hoursPerDay: 8 },
 };
 
 /** Merge a partial period config on top of the safe defaults. */
@@ -99,6 +111,14 @@ export function resolveRulesConfig(partial?: Partial<RulesConfig> | null): Rules
     holidayWorkDouble: partial.holidayWorkDouble ?? DEFAULT_RULES_CONFIG.holidayWorkDouble,
     leftInPeriodNoExtras: partial.leftInPeriodNoExtras ?? DEFAULT_RULES_CONFIG.leftInPeriodNoExtras,
     standardHoursPerDay: partial.standardHoursPerDay ?? DEFAULT_RULES_CONFIG.standardHoursPerDay,
+    lateDeduction: {
+      enabled: partial.lateDeduction?.enabled ?? DEFAULT_RULES_CONFIG.lateDeduction.enabled,
+      // An empty stored date would remove the old-period guard; fall back too.
+      effectiveFrom: partial.lateDeduction?.effectiveFrom
+        || DEFAULT_RULES_CONFIG.lateDeduction.effectiveFrom,
+      hoursPerDay: partial.lateDeduction?.hoursPerDay
+        ?? DEFAULT_RULES_CONFIG.lateDeduction.hoursPerDay,
+    },
   };
 }
 
@@ -113,5 +133,6 @@ export function cloneRulesConfig(config: RulesConfig): RulesConfig {
     holidayWorkDouble: config.holidayWorkDouble,
     leftInPeriodNoExtras: config.leftInPeriodNoExtras,
     standardHoursPerDay: config.standardHoursPerDay,
+    lateDeduction: { ...config.lateDeduction },
   };
 }

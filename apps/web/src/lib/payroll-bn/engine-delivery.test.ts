@@ -264,7 +264,7 @@ test("the Giao hàng export subtotal uses the same columns as its employee rows"
   }
   const total = rows.at(-1)!;
   assert.equal(total[1], "Tổng cộng");
-  assert.equal(total[14], 3_733_000 + 3_667_000 + 13_823_000 + 13_400_000);
+  assert.equal(total[15], 3_733_000 + 3_667_000 + 13_823_000 + 13_400_000);
 });
 
 

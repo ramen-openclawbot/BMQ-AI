@@ -275,15 +275,15 @@ test("real attendance: excluding a missing check-out day lowers công and pay an
 
   const afterNotes = buildPayrollNotes(after.employees, [], LABELS, reviews);
   const afterRow = buildPayrollExportRows(REAL_PERIOD, after, afterNotes).find((row) => row[0] === "00025")!;
-  assert.match(String(afterRow[15]), /Ngày công không được tính do không chấm công giờ ra: 14\/09\./);
-  assert.match(String(afterRow[15]), /Vui lòng liên hệ cấp quản lý để giải trình\./);
+  assert.match(String(afterRow[16]), /Ngày công không được tính do không chấm công giờ ra: 14\/09\./);
+  assert.match(String(afterRow[16]), /Vui lòng liên hệ cấp quản lý để giải trình\./);
 
   const beforeRow = buildPayrollExportRows(
     REAL_PERIOD,
     before,
     buildPayrollNotes(before.employees, [], LABELS),
   ).find((row) => row[0] === "00025")!;
-  assert.equal(String(beforeRow[15]).includes("không chấm công giờ ra"), false);
+  assert.equal(String(beforeRow[16]).includes("không chấm công giờ ra"), false);
 });
 
 test("accepted and excluded missing check-out days: only the excluded day is noted", () => {

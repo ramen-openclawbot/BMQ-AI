@@ -300,6 +300,9 @@ export interface PayrollShiftRequest {
   decisionNote: string | null;
   createdAt: string | null;
   decidedAt: string | null;
+  /** Present on the manager board only. */
+  employeeCode?: string | null;
+  employeeName?: string | null;
 }
 
 export interface PayrollShiftRequestInput {
@@ -323,6 +326,19 @@ export interface PayrollShiftWeekInfo {
   closedDates: string[];
 }
 
+export type PayrollDayOffState = "pending" | "approved" | "rejected";
+
+export interface PayrollDayOff {
+  isoDow: number;
+  state: PayrollDayOffState;
+}
+
+export interface PayrollDayOffCount {
+  isoDow: number;
+  taken: number;
+  max: number;
+}
+
 export interface PayrollShiftWeek {
   eligible: boolean;
   week: PayrollShiftWeekInfo;
@@ -332,6 +348,94 @@ export interface PayrollShiftWeek {
   currentWeek: PayrollShiftCurrentEntry[];
   requests: PayrollShiftRequest[];
   canRequest: boolean;
+  /** The employee's one fixed weekly day off, or null before choosing. */
+  dayOff: PayrollDayOff | null;
+  /** How many people of the employee's group already chose each weekday. */
+  dayOffCounts: PayrollDayOffCount[];
+  /** True when the signed-in employee is an active shift manager. */
+  isShiftManager: boolean;
+}
+
+export interface PayrollShiftManagerEntry {
+  workDate: string;
+  shiftCode: string | null;
+  state: PayrollShiftState | null;
+  source: PayrollShiftSourceType | null;
+  previousShiftCode: string | null;
+  hasEntry: boolean;
+}
+
+export interface PayrollShiftManagerEmployee {
+  employeeCode: string;
+  employeeName: string;
+  employmentType: string;
+  groupName: string | null;
+  entries: PayrollShiftManagerEntry[];
+}
+
+export interface PayrollShiftManagerStaffing {
+  workDate: string;
+  staff: number;
+  offCount: number;
+  minStaffPerDay: number;
+  maxOffPerDay: number;
+  belowMinStaff: boolean;
+  offFull: boolean;
+}
+
+export interface PayrollShiftManagerDayOff {
+  employeeCode: string;
+  employeeName: string;
+  isoDow: number;
+  state: PayrollDayOffState;
+  submittedAt: string | null;
+}
+
+export interface PayrollShiftManagerLate {
+  employeeCode: string;
+  employeeName: string;
+  workDate: string;
+  shiftCode: string;
+  shiftStart: string;
+  checkInAt: string | null;
+  minutesLate: number | null;
+}
+
+export interface PayrollShiftManagerSettings {
+  maxOffPerDay: number;
+  minStaffPerDay: number;
+  lateGraceMinutes: number;
+}
+
+export interface PayrollShiftManagerBoard {
+  weekStart: string;
+  groupName: string;
+  week: PayrollShiftWeekInfo | null;
+  settings: PayrollShiftManagerSettings;
+  shiftTypes: PayrollShiftType[];
+  employees: PayrollShiftManagerEmployee[];
+  staffing: PayrollShiftManagerStaffing[];
+  pendingDayOffs: PayrollShiftManagerDayOff[];
+  pendingRequests: PayrollShiftRequest[];
+  /** Read-only: first accepted GPS check-in later than the grace period. */
+  late: PayrollShiftManagerLate[];
+}
+
+export interface PayrollShiftManagerSetEntryInput {
+  employeeCode: string;
+  workDate: string;
+  shiftCode: string | null;
+}
+
+export interface PayrollShiftManagerCopyResult {
+  weekStart: string;
+  groupName: string;
+  employees: number;
+  cellsAdded: number;
+  cellsFromPrevious: number;
+  cellsOff: number;
+  cellsExisting: number;
+  cellsLocked: number;
 }
 
 export interface PayrollShiftRegistrationEntry {
@@ -351,4 +455,31 @@ export interface PayrollShiftSource {
   requestChange(input: PayrollShiftRequestInput): Promise<PayrollShiftRequestResult>;
   /** Cancel one of this employee's pending requests. */
   cancelRequest(requestId: string): Promise<PayrollShiftRequest | null>;
+  /** Pick the one fixed ISO weekday off; blocked when the group day is full. */
+  chooseDayOff(isoDow: number): Promise<PayrollDayOff | null>;
+  /** Manager board for one group (the session employee must manage it). */
+  getManagerBoard(weekStart: string, group: string): Promise<PayrollShiftManagerBoard | null>;
+  /** Manager set/clear one cell; today/past of a published week is locked. */
+  managerSetEntry(
+    input: PayrollShiftManagerSetEntryInput,
+  ): Promise<PayrollShiftManagerEntry | null>;
+  /** Fill only missing cells from the previous week for one group. */
+  managerCopyWeek(
+    weekStart: string,
+    group: string,
+  ): Promise<PayrollShiftManagerCopyResult | null>;
+  /** Publish one week as a shift manager. */
+  managerPublishWeek(weekStart: string): Promise<PayrollShiftWeekInfo | null>;
+  /** Approve/reject a pending change/leave request as a shift manager. */
+  managerDecideRequest(
+    requestId: string,
+    approve: boolean,
+    note?: string | null,
+  ): Promise<PayrollShiftRequestResult>;
+  /** Approve/reject the employee's fixed day off as a shift manager. */
+  managerDecideDayOff(
+    employeeCode: string,
+    approve: boolean,
+    note?: string | null,
+  ): Promise<PayrollDayOff | null>;
 }

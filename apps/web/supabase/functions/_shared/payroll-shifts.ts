@@ -882,3 +882,321 @@ export function mapShiftRequestError(raw: unknown): ShiftErrorMapping {
     message: "Không thể gửi yêu cầu đổi ca. Vui lòng thử lại.",
   };
 }
+
+// ---------------------------------------------------------------------------
+// Phase 3: fixed day off + shift-manager actions (Bếp phó)
+// ---------------------------------------------------------------------------
+
+export const DAY_OFF_ERROR_INVALID_DOW = "day_off_invalid_dow";
+export const DAY_OFF_ERROR_ALREADY_SET = "day_off_already_set";
+export const DAY_OFF_ERROR_FULL = "day_off_full";
+export const DAY_OFF_ERROR_NOT_FOUND = "day_off_not_found";
+export const DAY_OFF_ERROR_NOT_PENDING = "day_off_not_pending";
+export const DAY_OFF_ERROR_NOTE_TOO_LONG = "day_off_note_too_long";
+export const MANAGER_ERROR_FORBIDDEN = "payroll_shift_forbidden";
+export const MANAGER_ERROR_DATE_LOCKED = "shift_date_locked";
+export const MANAGER_ERROR_WEEK_REQUIRED = "payroll_shift_week_required";
+export const MANAGER_ERROR_GROUP_REQUIRED = "shift_group_required";
+export const MANAGER_ERROR_INVALID_APPROVE = "shift_invalid_approve";
+
+export interface DayOffValidation {
+  ok: boolean;
+  error: string | null;
+  isoDow: number;
+}
+
+export interface ManagerBoardValidation {
+  ok: boolean;
+  error: string | null;
+  weekStart: string;
+  group: string;
+}
+
+export interface ManagerSetEntryValidation {
+  ok: boolean;
+  error: string | null;
+  employeeCode: string;
+  workDate: string;
+  shiftCode: string | null;
+}
+
+export interface ManagerPublishValidation {
+  ok: boolean;
+  error: string | null;
+  weekStart: string;
+}
+
+export interface ManagerDecideRequestValidation {
+  ok: boolean;
+  error: string | null;
+  requestId: string;
+  approve: boolean;
+  note: string | null;
+}
+
+export interface ManagerDecideDayOffValidation {
+  ok: boolean;
+  error: string | null;
+  employeeCode: string;
+  approve: boolean;
+  note: string | null;
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function optionalText(value: unknown): string | null {
+  const parsed = text(value);
+  return parsed === "" ? null : parsed;
+}
+
+function booleanValue(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
+}
+
+function isUuidText(value: string): boolean {
+  return /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(value);
+}
+
+/** Validate `{ iso_dow }` for choose_day_off. */
+export function validateDayOffInput(input: { iso_dow?: unknown }): DayOffValidation {
+  const raw = input?.iso_dow;
+  const isoDow = typeof raw === "number" ? raw : Number(text(raw));
+  if (!Number.isInteger(isoDow) || isoDow < 1 || isoDow > 7) {
+    return { ok: false, error: DAY_OFF_ERROR_INVALID_DOW, isoDow: 0 };
+  }
+  return { ok: true, error: null, isoDow };
+}
+
+/** Validate `{ week_start, group }` for manager_board / manager_copy_week. */
+export function validateManagerBoardInput(
+  input: { week_start?: unknown; group?: unknown },
+): ManagerBoardValidation {
+  const weekStart = text(input?.week_start);
+  const group = text(input?.group);
+  if (!parseYmd(weekStart)) {
+    return { ok: false, error: MANAGER_ERROR_WEEK_REQUIRED, weekStart, group };
+  }
+  if (group === "") {
+    return { ok: false, error: MANAGER_ERROR_GROUP_REQUIRED, weekStart, group };
+  }
+  return { ok: true, error: null, weekStart, group };
+}
+
+/** Validate `{ employee_code, work_date, shift_code }` for manager_set_entry. */
+export function validateManagerSetEntryInput(
+  input: { employee_code?: unknown; work_date?: unknown; shift_code?: unknown },
+): ManagerSetEntryValidation {
+  const employeeCode = text(input?.employee_code);
+  const workDate = text(input?.work_date);
+  let shiftCode: string | null = null;
+  if (input?.shift_code !== null && input?.shift_code !== undefined) {
+    if (typeof input.shift_code !== "string") {
+      return {
+        ok: false,
+        error: SHIFT_ERROR_INVALID_SHIFT,
+        employeeCode,
+        workDate,
+        shiftCode: null,
+      };
+    }
+    shiftCode = optionalText(input.shift_code);
+  }
+  if (employeeCode === "") {
+    return {
+      ok: false,
+      error: SHIFT_ERROR_EMPLOYEE_REQUIRED,
+      employeeCode,
+      workDate,
+      shiftCode,
+    };
+  }
+  if (!parseYmd(workDate)) {
+    return {
+      ok: false,
+      error: "shift_request_work_date_required",
+      employeeCode,
+      workDate,
+      shiftCode,
+    };
+  }
+  return { ok: true, error: null, employeeCode, workDate, shiftCode };
+}
+
+/** Validate `{ week_start }` for manager_publish. */
+export function validateManagerPublishInput(
+  input: { week_start?: unknown },
+): ManagerPublishValidation {
+  const weekStart = text(input?.week_start);
+  if (!parseYmd(weekStart)) {
+    return { ok: false, error: MANAGER_ERROR_WEEK_REQUIRED, weekStart };
+  }
+  return { ok: true, error: null, weekStart };
+}
+
+/** Validate `{ request_id, approve, note? }` for manager_decide_request. */
+export function validateManagerDecideRequestInput(
+  input: { request_id?: unknown; approve?: unknown; note?: unknown },
+): ManagerDecideRequestValidation {
+  const requestId = text(input?.request_id);
+  const approve = booleanValue(input?.approve);
+  const note = optionalText(input?.note);
+  if (!isUuidText(requestId)) {
+    return {
+      ok: false,
+      error: SHIFT_REQUEST_ERROR_NOT_FOUND,
+      requestId,
+      approve: approve === true,
+      note,
+    };
+  }
+  if (approve === null) {
+    return {
+      ok: false,
+      error: MANAGER_ERROR_INVALID_APPROVE,
+      requestId,
+      approve: false,
+      note,
+    };
+  }
+  if (note !== null && note.length > 1000) {
+    return {
+      ok: false,
+      error: SHIFT_REQUEST_ERROR_NOTE_TOO_LONG,
+      requestId,
+      approve,
+      note,
+    };
+  }
+  return { ok: true, error: null, requestId, approve, note };
+}
+
+/** Validate `{ employee_code, approve, note? }` for manager_decide_day_off. */
+export function validateManagerDecideDayOffInput(
+  input: { employee_code?: unknown; approve?: unknown; note?: unknown },
+): ManagerDecideDayOffValidation {
+  const employeeCode = text(input?.employee_code);
+  const approve = booleanValue(input?.approve);
+  const note = optionalText(input?.note);
+  if (employeeCode === "") {
+    return {
+      ok: false,
+      error: SHIFT_ERROR_EMPLOYEE_REQUIRED,
+      employeeCode,
+      approve: approve === true,
+      note,
+    };
+  }
+  if (approve === null) {
+    return {
+      ok: false,
+      error: MANAGER_ERROR_INVALID_APPROVE,
+      employeeCode,
+      approve: false,
+      note,
+    };
+  }
+  if (note !== null && note.length > 500) {
+    return {
+      ok: false,
+      error: DAY_OFF_ERROR_NOTE_TOO_LONG,
+      employeeCode,
+      approve,
+      note,
+    };
+  }
+  return { ok: true, error: null, employeeCode, approve, note };
+}
+
+/**
+ * Vietnamese message + HTTP status for day-off and manager actions. Falls back
+ * to the existing request map for shared codes (for example shift_invalid_shift).
+ */
+export function mapShiftManagerError(raw: unknown): ShiftErrorMapping {
+  const message = typeof raw === "string"
+    ? raw
+    : raw && typeof raw === "object" && typeof (raw as { message?: unknown }).message === "string"
+      ? String((raw as { message: string }).message)
+      : "";
+  const lowered = message.toLowerCase();
+
+  if (lowered.includes(MANAGER_ERROR_FORBIDDEN)) {
+    return {
+      status: 403,
+      code: MANAGER_ERROR_FORBIDDEN,
+      message: "Bạn không phải bếp phó quản lý nhóm này.",
+    };
+  }
+  if (lowered.includes(MANAGER_ERROR_DATE_LOCKED)) {
+    return {
+      status: 409,
+      code: MANAGER_ERROR_DATE_LOCKED,
+      message: "Tuần đã công bố: không thể sửa ca hôm nay hoặc ngày đã qua.",
+    };
+  }
+  if (lowered.includes(DAY_OFF_ERROR_FULL)) {
+    return {
+      status: 409,
+      code: DAY_OFF_ERROR_FULL,
+      message: "Ngày nghỉ này đã đủ số người tối đa của nhóm.",
+    };
+  }
+  if (lowered.includes(DAY_OFF_ERROR_ALREADY_SET)) {
+    return {
+      status: 409,
+      code: DAY_OFF_ERROR_ALREADY_SET,
+      message: "Bạn đã chọn ngày nghỉ cố định rồi.",
+    };
+  }
+  if (lowered.includes(DAY_OFF_ERROR_INVALID_DOW)) {
+    return {
+      status: 400,
+      code: DAY_OFF_ERROR_INVALID_DOW,
+      message: "Ngày nghỉ trong tuần không hợp lệ.",
+    };
+  }
+  if (lowered.includes(DAY_OFF_ERROR_NOT_FOUND)) {
+    return {
+      status: 404,
+      code: DAY_OFF_ERROR_NOT_FOUND,
+      message: "Không tìm thấy lựa chọn ngày nghỉ.",
+    };
+  }
+  if (lowered.includes(DAY_OFF_ERROR_NOT_PENDING)) {
+    return {
+      status: 409,
+      code: DAY_OFF_ERROR_NOT_PENDING,
+      message: "Lựa chọn ngày nghỉ này đã được xử lý.",
+    };
+  }
+  if (lowered.includes(DAY_OFF_ERROR_NOTE_TOO_LONG)) {
+    return {
+      status: 400,
+      code: DAY_OFF_ERROR_NOTE_TOO_LONG,
+      message: "Ghi chú quyết định quá dài (tối đa 500 ký tự).",
+    };
+  }
+  if (lowered.includes(MANAGER_ERROR_WEEK_REQUIRED)) {
+    return {
+      status: 400,
+      code: MANAGER_ERROR_WEEK_REQUIRED,
+      message: "Tuần làm việc không hợp lệ.",
+    };
+  }
+  if (lowered.includes(MANAGER_ERROR_GROUP_REQUIRED)) {
+    return {
+      status: 400,
+      code: MANAGER_ERROR_GROUP_REQUIRED,
+      message: "Vui lòng chọn nhóm nhân viên.",
+    };
+  }
+  if (lowered.includes(MANAGER_ERROR_INVALID_APPROVE)) {
+    return {
+      status: 400,
+      code: MANAGER_ERROR_INVALID_APPROVE,
+      message: "Quyết định duyệt không hợp lệ.",
+    };
+  }
+  return mapShiftRequestError(raw);
+}

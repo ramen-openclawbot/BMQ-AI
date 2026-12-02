@@ -5,17 +5,35 @@ import {
   carrySuggestion,
   coverage,
   cutoffForDate,
+  DAY_OFF_ERROR_ALREADY_SET,
+  DAY_OFF_ERROR_FULL,
+  DAY_OFF_ERROR_INVALID_DOW,
+  DAY_OFF_ERROR_NOT_PENDING,
+  MANAGER_ERROR_DATE_LOCKED,
+  MANAGER_ERROR_FORBIDDEN,
+  MANAGER_ERROR_GROUP_REQUIRED,
+  MANAGER_ERROR_INVALID_APPROVE,
+  MANAGER_ERROR_WEEK_REQUIRED,
+  mapShiftManagerError,
   mapShiftRequestError,
   normalizeShiftRequest,
   SHIFT_ERROR_CLOSED,
   SHIFT_ERROR_DAY_OFF_REQUIRED,
+  SHIFT_ERROR_EMPLOYEE_REQUIRED,
   SHIFT_ERROR_INCOMPLETE_WEEK,
   SHIFT_ERROR_INVALID_SHIFT,
   SHIFT_REQUEST_ERROR_INVALID_KIND,
+  SHIFT_REQUEST_ERROR_NOTE_TOO_LONG,
   SHIFT_REQUEST_ERROR_PAST_DATE,
   SHIFT_REQUEST_ERROR_REASON_REQUIRED,
   shiftDeadline,
   shiftOpensAt,
+  validateDayOffInput,
+  validateManagerBoardInput,
+  validateManagerDecideDayOffInput,
+  validateManagerDecideRequestInput,
+  validateManagerPublishInput,
+  validateManagerSetEntryInput,
   validateRegistration,
   validateShiftRequestInput,
   weekStart,
@@ -308,4 +326,193 @@ test("request normaliser tolerates missing optional fields", () => {
   assert.equal(request.to_shift_code, null);
   assert.equal(request.decision_note, null);
   assert.equal(request.created_at, null);
+});
+
+// ---------------------------------------------------------------------------
+// Phase 3: fixed day off + manager parsers and error mapping
+// ---------------------------------------------------------------------------
+
+test("day-off validation accepts ISO weekdays 1..7 and rejects everything else", () => {
+  assert.deepEqual(validateDayOffInput({ iso_dow: 1 }), {
+    ok: true,
+    error: null,
+    isoDow: 1,
+  });
+  assert.deepEqual(validateDayOffInput({ iso_dow: "7" }), {
+    ok: true,
+    error: null,
+    isoDow: 7,
+  });
+  assert.equal(validateDayOffInput({ iso_dow: 0 }).error, DAY_OFF_ERROR_INVALID_DOW);
+  assert.equal(validateDayOffInput({ iso_dow: 8 }).error, DAY_OFF_ERROR_INVALID_DOW);
+  assert.equal(validateDayOffInput({ iso_dow: "abc" }).error, DAY_OFF_ERROR_INVALID_DOW);
+  assert.equal(validateDayOffInput({}).error, DAY_OFF_ERROR_INVALID_DOW);
+});
+
+test("manager board/copy parser requires a valid week and a group", () => {
+  assert.deepEqual(validateManagerBoardInput({ week_start: WEEK, group: "Bếp bánh" }), {
+    ok: true,
+    error: null,
+    weekStart: WEEK,
+    group: "Bếp bánh",
+  });
+  assert.equal(
+    validateManagerBoardInput({ week_start: "2026-02-31", group: "Kho BN" }).error,
+    MANAGER_ERROR_WEEK_REQUIRED,
+  );
+  assert.equal(
+    validateManagerBoardInput({ week_start: WEEK, group: " " }).error,
+    MANAGER_ERROR_GROUP_REQUIRED,
+  );
+});
+
+test("manager set-entry parser handles a shift, an explicit off and bad input", () => {
+  assert.deepEqual(
+    validateManagerSetEntryInput({
+      employee_code: " E1 ",
+      work_date: D0,
+      shift_code: " sang ",
+    }),
+    {
+      ok: true,
+      error: null,
+      employeeCode: "E1",
+      workDate: D0,
+      shiftCode: "sang",
+    },
+  );
+  assert.deepEqual(
+    validateManagerSetEntryInput({
+      employee_code: "E1",
+      work_date: D0,
+      shift_code: null,
+    }),
+    {
+      ok: true,
+      error: null,
+      employeeCode: "E1",
+      workDate: D0,
+      shiftCode: null,
+    },
+  );
+  assert.equal(
+    validateManagerSetEntryInput({ employee_code: "", work_date: D0, shift_code: null }).error,
+    SHIFT_ERROR_EMPLOYEE_REQUIRED,
+  );
+  assert.equal(
+    validateManagerSetEntryInput({ employee_code: "E1", work_date: "10/11", shift_code: null }).error,
+    "shift_request_work_date_required",
+  );
+  assert.equal(
+    validateManagerSetEntryInput({ employee_code: "E1", work_date: D0, shift_code: 5 }).error,
+    SHIFT_ERROR_INVALID_SHIFT,
+  );
+});
+
+test("manager publish parser only needs a valid week", () => {
+  assert.deepEqual(validateManagerPublishInput({ week_start: WEEK }), {
+    ok: true,
+    error: null,
+    weekStart: WEEK,
+  });
+  assert.equal(
+    validateManagerPublishInput({ week_start: "2026-02-31" }).error,
+    "payroll_shift_week_required",
+  );
+});
+
+test("manager decide-request parser validates uuid, boolean and note length", () => {
+  const valid = validateManagerDecideRequestInput({
+    request_id: "11111111-2222-3333-4444-555555555555",
+    approve: true,
+    note: "  Duyệt  ",
+  });
+  assert.deepEqual(valid, {
+    ok: true,
+    error: null,
+    requestId: "11111111-2222-3333-4444-555555555555",
+    approve: true,
+    note: "Duyệt",
+  });
+  assert.equal(
+    validateManagerDecideRequestInput({ request_id: "req-1", approve: true }).error,
+    "shift_request_not_found",
+  );
+  assert.equal(
+    validateManagerDecideRequestInput({
+      request_id: "11111111-2222-3333-4444-555555555555",
+      approve: "yes",
+    }).error,
+    MANAGER_ERROR_INVALID_APPROVE,
+  );
+  assert.equal(
+    validateManagerDecideRequestInput({
+      request_id: "11111111-2222-3333-4444-555555555555",
+      approve: false,
+      note: "x".repeat(1001),
+    }).error,
+    SHIFT_REQUEST_ERROR_NOTE_TOO_LONG,
+  );
+});
+
+test("manager decide-day-off parser validates employee, boolean and 500-char note", () => {
+  const valid = validateManagerDecideDayOffInput({
+    employee_code: " E1 ",
+    approve: false,
+    note: "Không duyệt",
+  });
+  assert.deepEqual(valid, {
+    ok: true,
+    error: null,
+    employeeCode: "E1",
+    approve: false,
+    note: "Không duyệt",
+  });
+  assert.equal(
+    validateManagerDecideDayOffInput({ employee_code: "", approve: true }).error,
+    SHIFT_ERROR_EMPLOYEE_REQUIRED,
+  );
+  assert.equal(
+    validateManagerDecideDayOffInput({ employee_code: "E1", approve: 1 }).error,
+    MANAGER_ERROR_INVALID_APPROVE,
+  );
+  assert.equal(
+    validateManagerDecideDayOffInput({
+      employee_code: "E1",
+      approve: true,
+      note: "x".repeat(501),
+    }).error,
+    "day_off_note_too_long",
+  );
+});
+
+test("manager error map returns Vietnamese messages for all new codes", () => {
+  assert.deepEqual(mapShiftManagerError("payroll_shift_forbidden"), {
+    status: 403,
+    code: MANAGER_ERROR_FORBIDDEN,
+    message: "Bạn không phải bếp phó quản lý nhóm này.",
+  });
+  assert.deepEqual(mapShiftManagerError("shift_date_locked"), {
+    status: 409,
+    code: MANAGER_ERROR_DATE_LOCKED,
+    message: "Tuần đã công bố: không thể sửa ca hôm nay hoặc ngày đã qua.",
+  });
+  assert.deepEqual(mapShiftManagerError("day_off_full"), {
+    status: 409,
+    code: DAY_OFF_ERROR_FULL,
+    message: "Ngày nghỉ này đã đủ số người tối đa của nhóm.",
+  });
+  assert.deepEqual(mapShiftManagerError("day_off_already_set"), {
+    status: 409,
+    code: DAY_OFF_ERROR_ALREADY_SET,
+    message: "Bạn đã chọn ngày nghỉ cố định rồi.",
+  });
+  assert.equal(mapShiftManagerError("shift_invalid_shift").code, SHIFT_ERROR_INVALID_SHIFT);
+  assert.equal(mapShiftManagerError("shift_invalid_shift").status, 400);
+  assert.equal(mapShiftManagerError("day_off_invalid_dow").status, 400);
+  assert.deepEqual(mapShiftManagerError("day_off_not_pending"), {
+    status: 409,
+    code: DAY_OFF_ERROR_NOT_PENDING,
+    message: "Lựa chọn ngày nghỉ này đã được xử lý.",
+  });
 });

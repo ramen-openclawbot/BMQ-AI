@@ -10,8 +10,13 @@ import {
   type PayrollShiftWeek,
 } from "@/lib/payslip-portal/types";
 import { ShiftRequestPanel } from "./ShiftRequestPanel";
+import { DayOffSheet, isoDayLabel } from "./DayOffSheet";
+import { ShiftManagerPanel } from "./ShiftManagerPanel";
 
 const BRAND_GRADIENT = { background: "linear-gradient(90deg, #dc4f78 0%, #dc527a 100%)" };
+// Owner 2026-12-02: the kitchen deputy assigns shifts; employees only pick a
+// fixed day off and send change/leave requests. Kept switchable for rollback.
+const SELF_REGISTRATION = import.meta.env.VITE_SHIFT_SELF_REGISTRATION === "1";
 const WEEKDAYS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
 
 function parts(date: string): { y: string; m: string; d: string } {
@@ -109,12 +114,26 @@ export function ShiftPanel({ source, onSessionExpired }: ShiftPanelProps) {
   const registered = myDays.length > 0;
   const published = info.status === "published";
   const weekRange = `${dayMonth(info.weekStart)} – ${dayMonth(addDays(info.weekStart, 6))}`;
+  const dayOff = week.dayOff;
+  const needsDayOff = dayOff === null || dayOff.state === "rejected";
 
   return (
     <section className="mt-6" aria-labelledby="shift-heading" data-shift-panel>
       <h2 id="shift-heading" className="text-[28px] font-extrabold leading-tight tracking-[-0.02em]">
         Ca làm
       </h2>
+
+      {dayOff && dayOff.state !== "rejected" ? (
+        <div className="mt-3 flex items-center justify-between gap-3 rounded-[22px] bg-white px-4 py-3 ring-1 ring-[#eee8e5]" data-day-off-status>
+          <div>
+            <p className="text-xs text-[#666263]">Ngày nghỉ cố định</p>
+            <p className="mt-0.5 text-[18px] font-extrabold">Nghỉ {isoDayLabel(dayOff.isoDow)} hằng tuần</p>
+          </div>
+          <span className={cn("whitespace-nowrap rounded-full px-2.5 py-1 text-[11.5px] font-bold", dayOff.state === "approved" ? "bg-emerald-50 text-emerald-700" : "bg-orange-50 text-orange-700")}>
+            {dayOff.state === "approved" ? "Đã duyệt" : "Chờ duyệt"}
+          </span>
+        </div>
+      ) : null}
 
       {todayEntry || restOfWeek.length > 0 ? (
         <div className="mt-3 rounded-[22px] bg-white p-4 ring-1 ring-[#eee8e5]">
@@ -145,7 +164,7 @@ export function ShiftPanel({ source, onSessionExpired }: ShiftPanelProps) {
         <ShiftRequestPanel week={thisWeek} today={today} source={source} onChanged={load} onSessionExpired={onSessionExpired} />
       ) : null}
 
-      {info.canEdit ? (
+      {SELF_REGISTRATION && info.canEdit ? (
         <div
           className="mt-3 rounded-[22px] p-4 text-white shadow-[0_14px_28px_rgba(220,79,120,0.28)]"
           style={{ background: "linear-gradient(135deg, #e0578a 0%, #c2416a 100%)" }}
@@ -195,6 +214,22 @@ export function ShiftPanel({ source, onSessionExpired }: ShiftPanelProps) {
       ) : null}
 
       <ShiftRequestPanel week={week} today={today} source={source} onChanged={load} onSessionExpired={onSessionExpired} />
+
+      {week.isShiftManager ? <ShiftManagerPanel source={source} onSessionExpired={onSessionExpired} /> : null}
+
+      {needsDayOff ? (
+        <DayOffSheet
+          counts={week.dayOffCounts}
+          rejected={dayOff?.state === "rejected"}
+          onSubmit={async (isoDow) => {
+            const result = await source.chooseDayOff(isoDow);
+            await load();
+            setNotice("Đã gửi ngày nghỉ, chờ duyệt.");
+            return result;
+          }}
+          onSessionExpired={onSessionExpired}
+        />
+      ) : null}
 
       {open ? (
         <RegisterSheet

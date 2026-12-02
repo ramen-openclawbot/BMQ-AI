@@ -6,9 +6,20 @@
 // with mission-api.ts / attendance-api.ts.
 
 import type {
+  PayrollDayOff,
+  PayrollDayOffCount,
+  PayrollDayOffState,
   PayrollShiftCoverageCell,
   PayrollShiftCurrentEntry,
   PayrollShiftDay,
+  PayrollShiftManagerBoard,
+  PayrollShiftManagerCopyResult,
+  PayrollShiftManagerDayOff,
+  PayrollShiftManagerEmployee,
+  PayrollShiftManagerEntry,
+  PayrollShiftManagerLate,
+  PayrollShiftManagerSetEntryInput,
+  PayrollShiftManagerStaffing,
   PayrollShiftMyEntry,
   PayrollShiftQuotaGroupCell,
   PayrollShiftRegistrationEntry,
@@ -86,6 +97,8 @@ const SHIFT_ERROR = "Không tải được lịch ca. Vui lòng thử lại.";
 const SUBMIT_ERROR = "Không thể đăng ký ca. Vui lòng thử lại.";
 const REQUEST_ERROR = "Không thể gửi yêu cầu đổi ca. Vui lòng thử lại.";
 const CANCEL_ERROR = "Không thể huỷ yêu cầu. Vui lòng thử lại.";
+const DAY_OFF_ERROR = "Không thể chọn ngày nghỉ. Vui lòng thử lại.";
+const MANAGER_ERROR = "Không thể thực hiện thao tác quản lý ca. Vui lòng thử lại.";
 
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -264,6 +277,190 @@ function asRequest(value: unknown): PayrollShiftRequest | null {
     decisionNote: typeof row.decision_note === "string" ? row.decision_note : null,
     createdAt: asNullableString(row.created_at),
     decidedAt: asNullableString(row.decided_at),
+    ...(typeof row.employee_code === "string"
+      ? { employeeCode: row.employee_code, employeeName: asNullableString(row.employee_name) }
+      : {}),
+  };
+}
+
+function asDayOffState(value: unknown): PayrollDayOffState | null {
+  return value === "pending" || value === "approved" || value === "rejected"
+    ? value
+    : null;
+}
+
+function asDayOff(value: unknown): PayrollDayOff | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  const state = asDayOffState(row.state);
+  const isoDow = asNumber(row.iso_dow);
+  if (!state || isoDow < 1 || isoDow > 7) return null;
+  return { isoDow, state };
+}
+
+function asDayOffCount(value: unknown): PayrollDayOffCount | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  const isoDow = asNumber(row.iso_dow);
+  if (isoDow < 1 || isoDow > 7) return null;
+  return {
+    isoDow,
+    taken: asNumber(row.taken),
+    max: asNumber(row.max),
+  };
+}
+
+function asManagerEntry(value: unknown): PayrollShiftManagerEntry | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  const workDate = asString(row.work_date);
+  if (workDate === "") return null;
+  const state = row.state === "registered" || row.state === "waitlist"
+    ? (row.state as PayrollShiftState)
+    : null;
+  const source = row.source === "employee" || row.source === "manager" || row.source === "carried"
+    ? (row.source as PayrollShiftSourceType)
+    : null;
+  return {
+    workDate,
+    shiftCode: typeof row.shift_code === "string" ? row.shift_code : null,
+    state,
+    source,
+    previousShiftCode: typeof row.previous_shift_code === "string"
+      ? row.previous_shift_code
+      : null,
+    hasEntry: row.has_entry === true || (workDate !== "" && row.has_entry !== false && row.state != null),
+  };
+}
+
+function asManagerEmployee(value: unknown): PayrollShiftManagerEmployee | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  const employeeCode = asString(row.employee_code);
+  if (employeeCode === "") return null;
+  return {
+    employeeCode,
+    employeeName: asString(row.employee_name),
+    employmentType: asString(row.employment_type),
+    groupName: asNullableString(row.group_name),
+    entries: Array.isArray(row.entries)
+      ? row.entries
+        .map(asManagerEntry)
+        .filter((entry): entry is PayrollShiftManagerEntry => entry !== null)
+      : [],
+  };
+}
+
+function asManagerStaffing(value: unknown): PayrollShiftManagerStaffing | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  const workDate = asString(row.work_date);
+  if (workDate === "") return null;
+  return {
+    workDate,
+    staff: asNumber(row.staff),
+    offCount: asNumber(row.off_count),
+    minStaffPerDay: asNumber(row.min_staff_per_day),
+    maxOffPerDay: asNumber(row.max_off_per_day),
+    belowMinStaff: row.below_min_staff === true,
+    offFull: row.off_full === true,
+  };
+}
+
+function asManagerDayOff(value: unknown): PayrollShiftManagerDayOff | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  const employeeCode = asString(row.employee_code);
+  const state = asDayOffState(row.state);
+  const isoDow = asNumber(row.iso_dow);
+  if (employeeCode === "" || !state || isoDow < 1 || isoDow > 7) return null;
+  return {
+    employeeCode,
+    employeeName: asString(row.employee_name),
+    isoDow,
+    state,
+    submittedAt: asNullableString(row.submitted_at),
+  };
+}
+
+function asManagerLate(value: unknown): PayrollShiftManagerLate | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  const employeeCode = asString(row.employee_code);
+  const workDate = asString(row.work_date);
+  if (employeeCode === "" || workDate === "") return null;
+  return {
+    employeeCode,
+    employeeName: asString(row.employee_name),
+    workDate,
+    shiftCode: asString(row.shift_code),
+    shiftStart: asString(row.shift_start),
+    checkInAt: asNullableString(row.check_in_at),
+    minutesLate: typeof row.minutes_late === "number" ? row.minutes_late : null,
+  };
+}
+
+/** Normalise the manager board payload, including null off cells and late list. */
+export function normalizeShiftManagerBoard(value: unknown): PayrollShiftManagerBoard | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  const settings = row.settings && typeof row.settings === "object"
+    ? (row.settings as Record<string, unknown>)
+    : {};
+  return {
+    weekStart: asString(row.week_start),
+    groupName: asString(row.group_name),
+    week: row.week && typeof row.week === "object" ? asWeekInfo(row.week) : null,
+    settings: {
+      maxOffPerDay: asNumber(settings.max_off_per_day),
+      minStaffPerDay: asNumber(settings.min_staff_per_day),
+      lateGraceMinutes: asNumber(settings.late_grace_minutes),
+    },
+    shiftTypes: Array.isArray(row.shift_types)
+      ? row.shift_types
+        .map(asShiftType)
+        .filter((type): type is PayrollShiftType => type !== null)
+      : [],
+    employees: Array.isArray(row.employees)
+      ? row.employees
+        .map(asManagerEmployee)
+        .filter((employee): employee is PayrollShiftManagerEmployee => employee !== null)
+      : [],
+    staffing: Array.isArray(row.staffing)
+      ? row.staffing
+        .map(asManagerStaffing)
+        .filter((day): day is PayrollShiftManagerStaffing => day !== null)
+      : [],
+    pendingDayOffs: Array.isArray(row.pending_day_offs)
+      ? row.pending_day_offs
+        .map(asManagerDayOff)
+        .filter((dayOff): dayOff is PayrollShiftManagerDayOff => dayOff !== null)
+      : [],
+    pendingRequests: Array.isArray(row.pending_requests)
+      ? row.pending_requests
+        .map(asRequest)
+        .filter((request): request is PayrollShiftRequest => request !== null)
+      : [],
+    late: Array.isArray(row.late)
+      ? row.late
+        .map(asManagerLate)
+        .filter((late): late is PayrollShiftManagerLate => late !== null)
+      : [],
+  };
+}
+
+function asManagerCopyResult(value: unknown): PayrollShiftManagerCopyResult | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  return {
+    weekStart: asString(row.week_start),
+    groupName: asString(row.group_name),
+    employees: asNumber(row.employees),
+    cellsAdded: asNumber(row.cells_added),
+    cellsFromPrevious: asNumber(row.cells_from_previous),
+    cellsOff: asNumber(row.cells_off),
+    cellsExisting: asNumber(row.cells_existing),
+    cellsLocked: asNumber(row.cells_locked),
   };
 }
 
@@ -295,6 +492,9 @@ function emptyWeek(): PayrollShiftWeek {
     currentWeek: [],
     requests: [],
     canRequest: false,
+    dayOff: null,
+    dayOffCounts: [],
+    isShiftManager: false,
   };
 }
 
@@ -330,6 +530,13 @@ export function normalizeShiftWeek(data: Record<string, unknown> | null): Payrol
         .filter((request): request is PayrollShiftRequest => request !== null)
       : [],
     canRequest: row.can_request === true,
+    dayOff: asDayOff(row.day_off),
+    dayOffCounts: Array.isArray(row.day_off_counts)
+      ? row.day_off_counts
+        .map(asDayOffCount)
+        .filter((count): count is PayrollDayOffCount => count !== null)
+      : [],
+    isShiftManager: row.is_shift_manager === true,
   };
 }
 
@@ -474,6 +681,156 @@ export function createPayrollShiftApi(
         throw new Error(serverMessage(result.data) || CANCEL_ERROR);
       }
       return asRequest(result.data?.request);
+    },
+
+    async chooseDayOff(isoDow: number) {
+      const { token, deviceId } = requireSession();
+      const response = await post(
+        {
+          action: "choose_day_off",
+          iso_dow: isoDow,
+          session_token: token,
+        },
+        token,
+        deviceId,
+      );
+      const result = await parse(response);
+      if (result.status === 401) handleUnauthorized(result);
+      if (!result.ok) {
+        throw new Error(serverMessage(result.data) || DAY_OFF_ERROR);
+      }
+      return asDayOff(result.data?.day_off);
+    },
+
+    async getManagerBoard(weekStart: string, group: string) {
+      const { token, deviceId } = requireSession();
+      const response = await post(
+        {
+          action: "manager_board",
+          week_start: weekStart,
+          group,
+          session_token: token,
+        },
+        token,
+        deviceId,
+      );
+      const result = await parse(response);
+      if (result.status === 401) handleUnauthorized(result);
+      if (!result.ok) {
+        throw new Error(serverMessage(result.data) || MANAGER_ERROR);
+      }
+      return normalizeShiftManagerBoard(result.data?.board);
+    },
+
+    async managerSetEntry(input: PayrollShiftManagerSetEntryInput) {
+      const { token, deviceId } = requireSession();
+      const response = await post(
+        {
+          action: "manager_set_entry",
+          employee_code: input.employeeCode,
+          work_date: input.workDate,
+          shift_code: input.shiftCode,
+          session_token: token,
+        },
+        token,
+        deviceId,
+      );
+      const result = await parse(response);
+      if (result.status === 401) handleUnauthorized(result);
+      if (!result.ok) {
+        throw new Error(serverMessage(result.data) || MANAGER_ERROR);
+      }
+      return asManagerEntry(result.data?.entry);
+    },
+
+    async managerCopyWeek(weekStart: string, group: string) {
+      const { token, deviceId } = requireSession();
+      const response = await post(
+        {
+          action: "manager_copy_week",
+          week_start: weekStart,
+          group,
+          session_token: token,
+        },
+        token,
+        deviceId,
+      );
+      const result = await parse(response);
+      if (result.status === 401) handleUnauthorized(result);
+      if (!result.ok) {
+        throw new Error(serverMessage(result.data) || MANAGER_ERROR);
+      }
+      return asManagerCopyResult(result.data?.result);
+    },
+
+    async managerPublishWeek(weekStart: string) {
+      const { token, deviceId } = requireSession();
+      const response = await post(
+        {
+          action: "manager_publish",
+          week_start: weekStart,
+          session_token: token,
+        },
+        token,
+        deviceId,
+      );
+      const result = await parse(response);
+      if (result.status === 401) handleUnauthorized(result);
+      if (!result.ok) {
+        throw new Error(serverMessage(result.data) || MANAGER_ERROR);
+      }
+      const week = result.data?.week;
+      return week && typeof week === "object" ? asWeekInfo(week) : null;
+    },
+
+    async managerDecideRequest(
+      requestId: string,
+      approve: boolean,
+      note?: string | null,
+    ) {
+      const { token, deviceId } = requireSession();
+      const response = await post(
+        {
+          action: "manager_decide_request",
+          request_id: requestId,
+          approve,
+          note: note ?? null,
+          session_token: token,
+        },
+        token,
+        deviceId,
+      );
+      const result = await parse(response);
+      if (result.status === 401) handleUnauthorized(result);
+      if (!result.ok) {
+        throw new Error(serverMessage(result.data) || MANAGER_ERROR);
+      }
+      return normalizeShiftRequestResult(result.data);
+    },
+
+    async managerDecideDayOff(
+      employeeCode: string,
+      approve: boolean,
+      note?: string | null,
+    ) {
+      const { token, deviceId } = requireSession();
+      const response = await post(
+        {
+          action: "manager_decide_day_off",
+          employee_code: employeeCode,
+          approve,
+          note: note ?? null,
+          session_token: token,
+        },
+        token,
+        deviceId,
+      );
+      const result = await parse(response);
+      if (result.status === 401) handleUnauthorized(result);
+      if (!result.ok) {
+        throw new Error(serverMessage(result.data) || MANAGER_ERROR);
+      }
+      return asDayOff(result.data?.day_off);
     },
   };
 }

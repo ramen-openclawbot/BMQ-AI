@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createPayrollShiftApi, normalizeShiftWeek } from "./shift-api.ts";
+import { createPayrollShiftApi, normalizeShiftManagerBoard, normalizeShiftWeek } from "./shift-api.ts";
 import { PAYSLIP_DEVICE_ID_STORAGE_KEY } from "./device-id.ts";
 import { PAYSLIP_SESSION_STORAGE_KEY } from "./api.ts";
 import { PayslipSessionExpiredError } from "./types.ts";
@@ -145,6 +145,9 @@ function weekPayload() {
         },
       ],
       can_request: true,
+      day_off: { iso_dow: 5, state: "pending" },
+      day_off_counts: [{ iso_dow: 1, taken: 1, max: 2 }],
+      is_shift_manager: true,
     },
   };
 }
@@ -186,6 +189,9 @@ test("getShiftWeek sends session/device headers and normalises the payload", asy
   assert.equal(week.requests[0].fromShiftCode, "sang");
   assert.equal(week.requests[0].toShiftCode, "chieu");
   assert.equal(week.requests[0].state, "pending");
+  assert.deepEqual(week.dayOff, { isoDow: 5, state: "pending" });
+  assert.deepEqual(week.dayOffCounts, [{ isoDow: 1, taken: 1, max: 2 }]);
+  assert.equal(week.isShiftManager, true);
 });
 
 test("getShiftWeek forwards an explicit week_start", async () => {
@@ -272,6 +278,9 @@ test("normalizeShiftWeek tolerates a missing payload", () => {
     currentWeek: [],
     requests: [],
     canRequest: false,
+    dayOff: null,
+    dayOffCounts: [],
+    isShiftManager: false,
   });
   assert.equal(normalizeShiftWeek({ week: null }).eligible, false);
   const partial = normalizeShiftWeek({ week: { eligible: true } });
@@ -357,4 +366,255 @@ test("cancelRequest posts the request id and normalises the cancelled request", 
   assert.equal(request?.id, "req-1");
   assert.equal(request?.state, "cancelled");
   assert.equal(request?.kind, "leave");
+});
+
+test("chooseDayOff posts iso_dow and maps the chosen weekday", async () => {
+  const storage = signedInStorage();
+  const { fetchImpl, calls } = createFakeFetch([{
+    body: { success: true, day_off: { iso_dow: 6, state: "pending" } },
+  }]);
+  const api = createPayrollShiftApi({ baseUrl: BASE, anonKey: "anon", fetch: fetchImpl, storage });
+
+  const dayOff = await api.chooseDayOff(6);
+  assert.deepEqual(JSON.parse(String(calls[0].body)), {
+    action: "choose_day_off",
+    iso_dow: 6,
+    session_token: "psp_abc",
+  });
+  assert.deepEqual(dayOff, { isoDow: 6, state: "pending" });
+});
+
+test("manager board posts week/group and maps null off cells plus the late list", async () => {
+  const storage = signedInStorage();
+  const { fetchImpl, calls } = createFakeFetch([{
+    body: {
+      success: true,
+      board: {
+        week_start: "2026-11-09",
+        group_name: "Bếp bánh",
+        week: {
+          week_start: "2026-11-09",
+          status: "published",
+          closed_dates: [],
+        },
+        settings: {
+          max_off_per_day: 2,
+          min_staff_per_day: 5,
+          late_grace_minutes: 5,
+        },
+        shift_types: [
+          { code: "ca-0800", label: "Ca 08:00", start_time: "08:00", sort: 4, active: true },
+        ],
+        employees: [{
+          employee_code: "E1",
+          employee_name: "An",
+          employment_type: "official",
+          group_name: "Bếp bánh",
+          entries: [
+            {
+              work_date: "2026-11-09",
+              shift_code: null,
+              state: "registered",
+              source: "manager",
+              previous_shift_code: "ca-0800",
+              has_entry: true,
+            },
+          ],
+        }],
+        staffing: [{
+          work_date: "2026-11-09",
+          staff: 0,
+          off_count: 1,
+          min_staff_per_day: 5,
+          max_off_per_day: 2,
+          below_min_staff: true,
+          off_full: false,
+        }],
+        pending_day_offs: [{
+          employee_code: "E1",
+          employee_name: "An",
+          iso_dow: 5,
+          state: "pending",
+          submitted_at: "2026-11-01T08:00:00+00:00",
+        }],
+        pending_requests: [{
+          id: "req-1",
+          work_date: "2026-11-10",
+          kind: "leave",
+          from_shift_code: "ca-0800",
+          to_shift_code: null,
+          reason: "Việc nhà",
+          state: "pending",
+          decision_note: null,
+          created_at: "2026-11-01T08:00:00+00:00",
+          decided_at: null,
+        }],
+        late: [{
+          employee_code: "E1",
+          employee_name: "An",
+          work_date: "2026-11-09",
+          shift_code: "ca-0800",
+          shift_start: "08:00",
+          check_in_at: "2026-11-09T01:12:00+00:00",
+          minutes_late: 12,
+        }],
+      },
+    },
+  }]);
+  const api = createPayrollShiftApi({ baseUrl: BASE, anonKey: "anon", fetch: fetchImpl, storage });
+
+  const board = await api.getManagerBoard("2026-11-09", "Bếp bánh");
+  assert.deepEqual(JSON.parse(String(calls[0].body)), {
+    action: "manager_board",
+    week_start: "2026-11-09",
+    group: "Bếp bánh",
+    session_token: "psp_abc",
+  });
+  assert.equal(board?.groupName, "Bếp bánh");
+  assert.equal(board?.week?.status, "published");
+  assert.equal(board?.employees[0].entries[0].shiftCode, null);
+  assert.equal(board?.employees[0].entries[0].hasEntry, true);
+  assert.equal(board?.employees[0].entries[0].previousShiftCode, "ca-0800");
+  assert.equal(board?.staffing[0].belowMinStaff, true);
+  assert.equal(board?.pendingDayOffs[0].isoDow, 5);
+  assert.equal(board?.pendingRequests[0].kind, "leave");
+  assert.equal(board?.late[0].minutesLate, 12);
+  assert.equal(board?.late[0].shiftStart, "08:00");
+  assert.equal(board?.settings.lateGraceMinutes, 5);
+});
+
+test("managerSetEntry posts the target employee/date and maps the entry", async () => {
+  const storage = signedInStorage();
+  const { fetchImpl, calls } = createFakeFetch([{
+    body: {
+      success: true,
+      entry: {
+        week_start: "2026-11-09",
+        work_date: "2026-11-10",
+        shift_code: null,
+        state: "registered",
+        source: "manager",
+      },
+    },
+  }]);
+  const api = createPayrollShiftApi({ baseUrl: BASE, anonKey: "anon", fetch: fetchImpl, storage });
+
+  const entry = await api.managerSetEntry({
+    employeeCode: "E1",
+    workDate: "2026-11-10",
+    shiftCode: null,
+  });
+  assert.deepEqual(JSON.parse(String(calls[0].body)), {
+    action: "manager_set_entry",
+    employee_code: "E1",
+    work_date: "2026-11-10",
+    shift_code: null,
+    session_token: "psp_abc",
+  });
+  assert.equal(entry?.workDate, "2026-11-10");
+  assert.equal(entry?.shiftCode, null);
+  assert.equal(entry?.source, "manager");
+  assert.equal(entry?.hasEntry, true);
+});
+
+test("manager copy/publish/decide actions post the expected bodies", async () => {
+  const storage = signedInStorage();
+  const { fetchImpl, calls } = createFakeFetch([
+    {
+      body: {
+        success: true,
+        result: {
+          week_start: "2026-11-09",
+          group_name: "Kho BN",
+          employees: 2,
+          cells_added: 3,
+          cells_from_previous: 2,
+          cells_off: 1,
+          cells_existing: 5,
+          cells_locked: 0,
+        },
+      },
+    },
+    {
+      body: {
+        success: true,
+        week: { week_start: "2026-11-09", status: "published", closed_dates: [] },
+      },
+    },
+    {
+      body: {
+        success: true,
+        request: {
+          id: "req-1",
+          work_date: "2026-11-10",
+          kind: "change",
+          from_shift_code: "ca-0800",
+          to_shift_code: "ca-0900",
+          reason: "Đổi ca",
+          state: "approved",
+          decision_note: "OK",
+          created_at: null,
+          decided_at: null,
+        },
+        coverage: null,
+        warnings: null,
+      },
+    },
+    {
+      body: { success: true, day_off: { iso_dow: 6, state: "approved" } },
+    },
+  ]);
+  const api = createPayrollShiftApi({ baseUrl: BASE, anonKey: "anon", fetch: fetchImpl, storage });
+
+  const copied = await api.managerCopyWeek("2026-11-09", "Kho BN");
+  assert.deepEqual(JSON.parse(String(calls[0].body)), {
+    action: "manager_copy_week",
+    week_start: "2026-11-09",
+    group: "Kho BN",
+    session_token: "psp_abc",
+  });
+  assert.equal(copied?.cellsAdded, 3);
+  assert.equal(copied?.cellsOff, 1);
+
+  const published = await api.managerPublishWeek("2026-11-09");
+  assert.deepEqual(JSON.parse(String(calls[1].body)), {
+    action: "manager_publish",
+    week_start: "2026-11-09",
+    session_token: "psp_abc",
+  });
+  assert.equal(published?.status, "published");
+
+  const decided = await api.managerDecideRequest(
+    "11111111-2222-3333-4444-555555555555",
+    true,
+    "OK",
+  );
+  assert.deepEqual(JSON.parse(String(calls[2].body)), {
+    action: "manager_decide_request",
+    request_id: "11111111-2222-3333-4444-555555555555",
+    approve: true,
+    note: "OK",
+    session_token: "psp_abc",
+  });
+  assert.equal(decided.request?.state, "approved");
+
+  const dayOff = await api.managerDecideDayOff("E1", true);
+  assert.deepEqual(JSON.parse(String(calls[3].body)), {
+    action: "manager_decide_day_off",
+    employee_code: "E1",
+    approve: true,
+    note: null,
+    session_token: "psp_abc",
+  });
+  assert.deepEqual(dayOff, { isoDow: 6, state: "approved" });
+});
+
+test("normalizeShiftManagerBoard tolerates a missing board", () => {
+  assert.equal(normalizeShiftManagerBoard(null), null);
+  const board = normalizeShiftManagerBoard({ group_name: "Kho BN" });
+  assert.ok(board);
+  assert.deepEqual(board.employees, []);
+  assert.deepEqual(board.staffing, []);
+  assert.deepEqual(board.late, []);
+  assert.equal(board.week, null);
 });

@@ -120,6 +120,10 @@ export function buildPayslips(
     if (compareRational(employeeLine.missionBonus, RATIONAL_ZERO) > 0) {
       lines.push(line("mission_bonus", "Thưởng nhiệm vụ", cents(employeeLine.missionBonus), "vnd"));
     }
+    // 2026-12-01 — only a positive late deduction gets a line.
+    if (compareRational(employeeLine.lateDeduction, RATIONAL_ZERO) > 0) {
+      lines.push(line("late_deduction", "Trừ đi trễ", cents(employeeLine.lateDeduction), "vnd"));
+    }
     lines.push(line("gross_pay", "Tổng thu nhập", cents(employeeLine.grossPay), "vnd"));
 
     return {

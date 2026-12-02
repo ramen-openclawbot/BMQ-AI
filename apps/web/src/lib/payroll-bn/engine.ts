@@ -77,6 +77,8 @@ export interface AttendanceAggregate {
   shortShiftDates: string[];
   /** 2026-10-09 — per-date short-shift credit (0,5 or 0), one entry per affected date. */
   shortShiftDayCredits: Array<{ date: string; credit: 0 | 0.5 }>;
+  /** 2026-12-01 — late minutes on/after the configured effective date. */
+  lateMinutes: number;
 }
 
 function timeToSeconds(value: string | null): number | null {
@@ -181,6 +183,30 @@ export function aggregateAttendance(
     }
   }
 
+  // A split punch / re-import can produce several rows for one date. The day
+  // count is de-duplicated by date, so the late minutes must be too: keep the
+  // largest late value for each date and sum those, never each raw row.
+  const lateByDate = new Map<string, number>();
+  if (rules.lateDeduction.enabled) {
+    const effectiveFrom = rules.lateDeduction.effectiveFrom;
+    for (const row of sorted) {
+      if (effectiveFrom && row.date < effectiveFrom) continue;
+      // A paid holiday is already paid by R9; a zero-credit short-shift day
+      // earned no work credit. Do not stack a late deduction on either.
+      if (holidaySet.has(row.date)) continue;
+      const credit = dayCredit.get(row.date) ?? rational(1);
+      if (isZeroRational(credit)) continue;
+      const minutes = row.lateMinutes;
+      if (minutes === null || minutes === undefined) continue;
+      if (!Number.isFinite(minutes)) continue;
+      const normalized = Math.max(0, Math.trunc(minutes));
+      const current = lateByDate.get(row.date) ?? 0;
+      if (normalized > current) lateByDate.set(row.date, normalized);
+    }
+  }
+  let lateMinutes = 0;
+  for (const minutes of lateByDate.values()) lateMinutes += minutes;
+
   return {
     dates,
     nonHolidayDates: uniqueDates(sorted, holidaySet, false),
@@ -192,6 +218,7 @@ export function aggregateAttendance(
     holidayDayCredit,
     shortShiftDates,
     shortShiftDayCredits,
+    lateMinutes,
   };
 }
 
@@ -339,6 +366,8 @@ function zeroLineFields(): Omit<PayrollEmployeeLine, "kind" | "employeeCode" | "
     netPayRounded: 0n,
     flags: [],
     shortShiftDays: [],
+    lateMinutesDeducted: 0,
+    lateDeduction: RATIONAL_ZERO,
   };
 }
 
@@ -473,6 +502,8 @@ function buildEmployeeLine(
       netPayRounded: roundVndToThousand(netPay),
       flags,
       shortShiftDays: [],
+      lateMinutesDeducted: 0,
+      lateDeduction: RATIONAL_ZERO,
     };
   }
 
@@ -590,6 +621,24 @@ function buildEmployeeLine(
     employee.monthlySalary !== null && employee.monthlySalary !== undefined
       ? rationalFromNumber(employee.monthlySalary)
       : RATIONAL_ZERO;
+
+  // 2026-12-01 — full-time late deduction only. Part-time keeps its hourly pay.
+  const lateRule = rules.lateDeduction;
+  const lateHoursPerDay = lateRule.hoursPerDay;
+  const lateMinutesDeducted = !partTime && lateRule.enabled
+    ? aggregate.lateMinutes
+    : 0;
+  const lateDeductionRaw =
+    lateMinutesDeducted > 0
+    && Number.isFinite(lateHoursPerDay)
+    && lateHoursPerDay > 0
+    && !isZeroRational(standardDays)
+      ? divRational(
+        mulRational(monthlySalary, rational(lateMinutesDeducted)),
+        mulRational(standardDays, rational(Math.round(lateHoursPerDay * 60))),
+      )
+      : RATIONAL_ZERO;
+
   const dayPay =
     !partTime && !isZeroRational(standardDays)
       ? divRational(mulRational(monthlySalary, workDays), standardDays)
@@ -651,10 +700,21 @@ function buildEmployeeLine(
   // reward contributes 0; the amount is added before the final R5 rounding.
   const missionBonus = adjustmentToRational(employee.missionBonus);
 
-  const grossPay = addRational(
+  const earningsBeforeLate = addRational(
     addRational(addRational(dayPay, partTimePay), overtimePay),
     addRational(allowance, missionBonus),
   );
+  // Never pay a negative gross because a short month cannot absorb the late
+  // deduction: cap it at the earnings it is deducted from.
+  let lateDeduction = lateDeductionRaw;
+  if (compareRational(lateDeduction, earningsBeforeLate) > 0) {
+    lateDeduction = compareRational(earningsBeforeLate, RATIONAL_ZERO) > 0
+      ? earningsBeforeLate
+      : RATIONAL_ZERO;
+    flags.push("late_deduction_capped");
+  }
+  if (compareRational(lateDeduction, RATIONAL_ZERO) > 0) flags.push("late_deduction");
+  const grossPay = subRational(earningsBeforeLate, lateDeduction);
 
   let netPay = grossPay;
   const netAdjustment = findAdjustment(adjustments, employee.code, "net_pay");
@@ -692,6 +752,8 @@ function buildEmployeeLine(
     netPayRounded: roundVndToThousand(netPay),
     flags,
     shortShiftDays,
+    lateMinutesDeducted,
+    lateDeduction,
   };
 }
 
@@ -709,6 +771,7 @@ const SUMMED_FIELDS: (keyof PayrollLineBase)[] = [
   "overtimePayReconciled",
   "allowance",
   "missionBonus",
+  "lateDeduction",
   "deliveryUnits",
   "deliveryUnitRate",
   "fixedPay",

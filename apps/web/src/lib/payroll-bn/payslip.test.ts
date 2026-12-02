@@ -59,7 +59,7 @@ test("T09 payslips sum to the engine net total and match the export rows", () =>
   for (const payslip of payslips) {
     const row = rows.find((item) => item[0] === payslip.employee_code);
     assert.ok(row, `missing export row for ${payslip.employee_code}`);
-    assert.equal(payslip.net_pay, row![14], `net pay mismatch for ${payslip.employee_code}`);
+    assert.equal(payslip.net_pay, row![15], `net pay mismatch for ${payslip.employee_code}`);
     assert.equal(payslip.employee_name, row![1]);
   }
 });
@@ -73,7 +73,7 @@ test("T08 payslips sum to the engine net total and match the export rows", () =>
   for (const payslip of payslips) {
     const row = rows.find((item) => item[0] === payslip.employee_code);
     assert.ok(row, `missing export row for ${payslip.employee_code}`);
-    assert.equal(payslip.net_pay, row![14], `net pay mismatch for ${payslip.employee_code}`);
+    assert.equal(payslip.net_pay, row![15], `net pay mismatch for ${payslip.employee_code}`);
   }
 });
 
@@ -125,7 +125,7 @@ test("lines carry the exact portal labels and units", () => {
     expected,
   );
   // The header index matches what the tests above rely on.
-  assert.equal(PAYROLL_EXPORT_HEADER[14], "Thực nhận");
+  assert.equal(PAYROLL_EXPORT_HEADER[15], "Thực nhận");
 });
 
 test("toPublishPayload round-trips the payslips", () => {

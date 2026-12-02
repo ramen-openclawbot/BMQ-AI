@@ -291,6 +291,8 @@ export interface PayrollLineBase {
   allowance: Rational;
   /** Thưởng nhiệm vụ bất ngờ (mặc định 0; cộng vào gross trước khi làm tròn). */
   missionBonus: Rational;
+  /** 2026-12-01 — tiền trừ đi trễ (full-time), đã trừ khỏi gross; nhóm = tổng. */
+  lateDeduction: Rational;
   /** Giao hàng — tổng công giao hàng của nhân viên trong kỳ. */
   deliveryUnits: Rational;
   /** Giao hàng — đơn giá một đơn vị công (delivery_unit_base). */
@@ -321,6 +323,11 @@ export interface PayrollEmployeeLine extends PayrollLineBase {
    * rows keep it empty. Never affects any computed amount.
    */
   shortShiftDays: Array<{ date: string; credit: 0 | 0.5 }>;
+  /**
+   * 2026-12-01 — late minutes counted from attendance rows on/after the rule's
+   * effectiveFrom. 0 for part-time, terminated and rows before that date.
+   */
+  lateMinutesDeducted: number;
 }
 
 export interface PayrollGroupLine extends PayrollLineBase {

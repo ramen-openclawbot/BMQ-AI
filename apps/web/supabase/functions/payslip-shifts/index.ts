@@ -13,7 +13,14 @@ import {
   PAYSLIP_SESSION_TOKEN_PREFIX,
 } from "../_shared/payslip-portal.ts";
 import {
+  mapShiftManagerError,
   mapShiftRequestError,
+  validateDayOffInput,
+  validateManagerBoardInput,
+  validateManagerDecideDayOffInput,
+  validateManagerDecideRequestInput,
+  validateManagerPublishInput,
+  validateManagerSetEntryInput,
   validateShiftRequestInput,
 } from "../_shared/payroll-shifts.ts";
 
@@ -217,6 +224,13 @@ serve(async (req) => {
       && action !== "submit"
       && action !== "request"
       && action !== "cancel_request"
+      && action !== "choose_day_off"
+      && action !== "manager_board"
+      && action !== "manager_set_entry"
+      && action !== "manager_copy_week"
+      && action !== "manager_publish"
+      && action !== "manager_decide_request"
+      && action !== "manager_decide_day_off"
     ) {
       return errorResponse(req, "Thao tác đăng ký ca không hợp lệ.", 400, "invalid_action");
     }
@@ -290,6 +304,176 @@ serve(async (req) => {
       }
       const result = asObject(data);
       return jsonResponse(req, { success: true, request: result.request ?? null });
+    }
+
+    if (action === "choose_day_off") {
+      const validation = validateDayOffInput({ iso_dow: body.iso_dow });
+      if (!validation.ok) {
+        const mapped = mapShiftManagerError(validation.error);
+        return errorResponse(req, mapped.message, mapped.status, mapped.code);
+      }
+
+      const { data, error } = await supabase.rpc("submit_payroll_bn_day_off", {
+        p_employee_code: session.employee_code,
+        p_iso_dow: validation.isoDow,
+      });
+      if (error) {
+        const mapped = mapShiftManagerError(error);
+        return errorResponse(req, mapped.message, mapped.status, mapped.code);
+      }
+      const result = asObject(data);
+      return jsonResponse(req, { success: true, day_off: result.day_off ?? null });
+    }
+
+    if (action === "manager_board") {
+      const validation = validateManagerBoardInput({
+        week_start: body.week_start,
+        group: body.group,
+      });
+      if (!validation.ok) {
+        const mapped = mapShiftManagerError(validation.error);
+        return errorResponse(req, mapped.message, mapped.status, mapped.code);
+      }
+
+      const { data, error } = await supabase.rpc("get_payroll_bn_shift_manager_board", {
+        p_manager_code: session.employee_code,
+        p_week_start: validation.weekStart,
+        p_group: validation.group,
+      });
+      if (error) {
+        const mapped = mapShiftManagerError(error);
+        return errorResponse(req, mapped.message, mapped.status, mapped.code);
+      }
+      return jsonResponse(req, { success: true, board: data ?? null });
+    }
+
+    if (action === "manager_set_entry") {
+      const validation = validateManagerSetEntryInput({
+        employee_code: body["employee_code"],
+        work_date: body.work_date,
+        shift_code: body.shift_code,
+      });
+      if (!validation.ok) {
+        const mapped = mapShiftManagerError(validation.error);
+        return errorResponse(req, mapped.message, mapped.status, mapped.code);
+      }
+
+      const { data, error } = await supabase.rpc("manager_set_payroll_bn_shift_entry", {
+        p_manager_code: session.employee_code,
+        p_employee_code: validation.employeeCode,
+        p_work_date: validation.workDate,
+        p_shift_code: validation.shiftCode,
+      });
+      if (error) {
+        const mapped = mapShiftManagerError(error);
+        return errorResponse(req, mapped.message, mapped.status, mapped.code);
+      }
+      const result = asObject(data);
+      return jsonResponse(req, { success: true, entry: result.entry ?? null });
+    }
+
+    if (action === "manager_copy_week") {
+      const validation = validateManagerBoardInput({
+        week_start: body.week_start,
+        group: body.group,
+      });
+      if (!validation.ok) {
+        const mapped = mapShiftManagerError(validation.error);
+        return errorResponse(req, mapped.message, mapped.status, mapped.code);
+      }
+
+      const { data, error } = await supabase.rpc("manager_copy_payroll_bn_shift_week", {
+        p_manager_code: session.employee_code,
+        p_week_start: validation.weekStart,
+        p_group: validation.group,
+      });
+      if (error) {
+        const mapped = mapShiftManagerError(error);
+        return errorResponse(req, mapped.message, mapped.status, mapped.code);
+      }
+      return jsonResponse(req, { success: true, result: data ?? null });
+    }
+
+    if (action === "manager_publish") {
+      const validation = validateManagerPublishInput({ week_start: body.week_start });
+      if (!validation.ok) {
+        const mapped = mapShiftManagerError(validation.error);
+        return errorResponse(req, mapped.message, mapped.status, mapped.code);
+      }
+
+      const { data, error } = await supabase.rpc("manager_publish_payroll_bn_shift_week", {
+        p_manager_code: session.employee_code,
+        p_week_start: validation.weekStart,
+      });
+      if (error) {
+        const mapped = mapShiftManagerError(error);
+        return errorResponse(req, mapped.message, mapped.status, mapped.code);
+      }
+      const result = asObject(data);
+      return jsonResponse(req, { success: true, week: result.week ?? null });
+    }
+
+    if (action === "manager_decide_request") {
+      const validation = validateManagerDecideRequestInput({
+        request_id: body.request_id,
+        approve: body.approve,
+        note: body.note,
+      });
+      if (!validation.ok) {
+        const mapped = mapShiftManagerError(validation.error);
+        return errorResponse(req, mapped.message, mapped.status, mapped.code);
+      }
+
+      const { data, error } = await supabase.rpc("manager_decide_payroll_bn_shift_request", {
+        p_manager_code: session.employee_code,
+        p_request_id: validation.requestId,
+        p_approve: validation.approve,
+        p_note: validation.note,
+      });
+      if (error) {
+        const mapped = mapShiftManagerError(error);
+        return errorResponse(req, mapped.message, mapped.status, mapped.code);
+      }
+      const result = asObject(data);
+      return jsonResponse(req, {
+        success: true,
+        request: result.request ?? null,
+        coverage: result.coverage ?? null,
+        warnings: result.warnings ?? null,
+      });
+    }
+
+    if (action === "manager_decide_day_off") {
+      const validation = validateManagerDecideDayOffInput({
+        employee_code: body["employee_code"],
+        approve: body.approve,
+        note: body.note,
+      });
+      if (!validation.ok) {
+        const mapped = mapShiftManagerError(validation.error);
+        return errorResponse(req, mapped.message, mapped.status, mapped.code);
+      }
+
+      const { data, error } = await supabase.rpc("manager_decide_payroll_bn_day_off", {
+        p_manager_code: session.employee_code,
+        p_employee_code: validation.employeeCode,
+        p_approve: validation.approve,
+        p_note: validation.note,
+      });
+      if (error) {
+        const mapped = mapShiftManagerError(error);
+        return errorResponse(req, mapped.message, mapped.status, mapped.code);
+      }
+      const result = asObject(data);
+      return jsonResponse(req, {
+        success: true,
+        day_off: result.day_off ?? null,
+        cells_updated: result.cells_updated ?? 0,
+        cells_created: result.cells_created ?? 0,
+        cells_removed: result.cells_removed ?? 0,
+        cells_skipped_pending: result.cells_skipped_pending ?? 0,
+        cells_skipped_waitlist: result.cells_skipped_waitlist ?? 0,
+      });
     }
 
     if (!Array.isArray(body.entries)) {
