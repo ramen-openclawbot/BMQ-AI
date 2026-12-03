@@ -177,6 +177,24 @@ for (const vp of [{ width: 390, height: 844 }, { width: 320, height: 640 }]) {
     await context.close();
     pass(`employee day-off sheet ${w}`);
   }
+  // 1b) Employee skips: sheet closes, stays closed after reload, can reopen.
+  {
+    const { context, page, errors, state } = await open(vp, { manager: false });
+    await page.locator("[data-day-off-sheet]").waitFor({ timeout: 20_000 });
+    await page.screenshot({ path: `${EVIDENCE}/dayoff-skip-sheet-${w}.png` });
+    await page.locator("[data-day-off-skip]").click();
+    await page.locator("[data-day-off-sheet]").waitFor({ state: "detached" });
+    await page.locator("[data-day-off-choose]").waitFor();
+    assert.equal(state.calls.filter((c) => c.action === "choose_day_off").length, 0, "skip sends nothing");
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator("[data-day-off-choose]").waitFor({ timeout: 20_000 });
+    assert.equal(await page.locator("[data-day-off-sheet]").count(), 0, "skip remembered after reload");
+    await page.locator("[data-day-off-choose]").click();
+    await page.locator("[data-day-off-sheet]").waitFor();
+    assert.deepEqual(errors, []);
+    await context.close();
+    pass(`employee day-off skip ${w}`);
+  }
   // 2) Manager: Xếp ca panel.
   {
     const { context, page, errors, state } = await open(vp, { manager: true, dayOff: { iso_dow: 4, state: "approved" } });

@@ -16,6 +16,7 @@ import { ShiftManagerPanel } from "./ShiftManagerPanel";
 const BRAND_GRADIENT = { background: "linear-gradient(90deg, #dc4f78 0%, #dc527a 100%)" };
 // Owner 2026-12-02: the kitchen deputy assigns shifts; employees only pick a
 // fixed day off and send change/leave requests. Kept switchable for rollback.
+const DAY_OFF_SKIP_KEY = "bmq_day_off_skipped";
 const SELF_REGISTRATION = import.meta.env.VITE_SHIFT_SELF_REGISTRATION === "1";
 const WEEKDAYS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
 
@@ -84,6 +85,10 @@ export function ShiftPanel({ source, onSessionExpired }: ShiftPanelProps) {
   const [thisWeek, setThisWeek] = useState<PayrollShiftWeek | null>(null);
   const [open, setOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [dayOffSkipped, setDayOffSkipped] = useState(() => {
+    try { return localStorage.getItem(DAY_OFF_SKIP_KEY) === "1"; } catch { return false; }
+  });
+  const [dayOffOpen, setDayOffOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -116,6 +121,7 @@ export function ShiftPanel({ source, onSessionExpired }: ShiftPanelProps) {
   const weekRange = `${dayMonth(info.weekStart)} – ${dayMonth(addDays(info.weekStart, 6))}`;
   const dayOff = week.dayOff;
   const needsDayOff = dayOff === null || dayOff.state === "rejected";
+  const showDayOffSheet = dayOffOpen || (needsDayOff && !dayOffSkipped);
 
   return (
     <section className="mt-6" aria-labelledby="shift-heading" data-shift-panel>
@@ -217,12 +223,29 @@ export function ShiftPanel({ source, onSessionExpired }: ShiftPanelProps) {
 
       {week.isShiftManager ? <ShiftManagerPanel source={source} onSessionExpired={onSessionExpired} /> : null}
 
-      {needsDayOff ? (
+      {needsDayOff && dayOffSkipped && !dayOffOpen ? (
+        <button
+          type="button"
+          onClick={() => setDayOffOpen(true)}
+          className="mt-3 w-full rounded-2xl bg-[#f7f3f1] px-4 py-3 text-left text-[12.5px] leading-5 text-[#666263]"
+          data-day-off-choose
+        >
+          Chưa đăng ký ngày nghỉ cố định. <b className="text-[#c2416a]">Chọn ngày nghỉ</b>
+        </button>
+      ) : null}
+
+      {showDayOffSheet ? (
         <DayOffSheet
           counts={week.dayOffCounts}
           rejected={dayOff?.state === "rejected"}
+          onSkip={() => {
+            try { localStorage.setItem(DAY_OFF_SKIP_KEY, "1"); } catch { /* private mode */ }
+            setDayOffSkipped(true);
+            setDayOffOpen(false);
+          }}
           onSubmit={async (isoDow) => {
             const result = await source.chooseDayOff(isoDow);
+            setDayOffOpen(false);
             await load();
             setNotice("Đã gửi ngày nghỉ, chờ duyệt.");
             return result;

@@ -22,11 +22,13 @@ export function DayOffSheet({
   counts,
   rejected,
   onSubmit,
+  onSkip,
   onSessionExpired,
 }: {
   counts: PayrollDayOffCount[];
   rejected: boolean;
   onSubmit: (isoDow: number) => Promise<PayrollDayOff | null>;
+  onSkip: () => void;
   onSessionExpired: (message: string) => void;
 }) {
   const [choice, setChoice] = useState<number | null>(null);
@@ -122,6 +124,16 @@ export function DayOffSheet({
           {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : null}
           Gửi duyệt
         </button>
+        <button
+          type="button"
+          onClick={onSkip}
+          disabled={busy}
+          className="mt-2 h-11 w-full rounded-2xl text-[15px] font-bold text-[#666263]"
+          data-day-off-skip
+        >
+          Bỏ qua, không đăng ký ngày nghỉ
+        </button>
+        <p className="text-center text-[11.5px] leading-4 text-[#85808a]">Khi cần nghỉ, dùng “Báo nghỉ đột xuất” ở mục Ca làm.</p>
       </div>
     </div>
   );
