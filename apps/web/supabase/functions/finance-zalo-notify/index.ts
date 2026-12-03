@@ -55,6 +55,10 @@ const SELF_CONTAINED_EVENT_TYPES = new Set<FinanceZaloEventType>([
   "payment_submission_created",
   "auto_purchase_order_sent",
   "auto_purchase_daily_summary",
+  // Owner 03/12/2026: the paid notice states the amount of THIS UNC (latest
+  // payment allocation), built in SQL at enqueue time. Rehydrating from
+  // payment_requests.total_amount showed the PO total on partial payments.
+  "payment_request_paid",
 ]);
 
 const json = (body: Record<string, unknown>, status = 200) => new Response(JSON.stringify(body), {
