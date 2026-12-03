@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, CheckCircle2, ChevronLeft, ChevronRight, Clock, ImageOff, Loader2, MapPinPlus, RefreshCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -313,8 +314,20 @@ export function PhotoDialog({ task, onClose }: { task: AdminTask; onClose: () =>
     },
     staleTime: 240_000,
   });
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={(event) => event.target === event.currentTarget && onClose()}>
+  // Render on <body>: a parent card with a transform/backdrop filter would
+  // otherwise anchor this "fixed" overlay to the card, off-screen on phones.
+  useEffect(() => {
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = previous;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [onClose]);
+  return createPortal(
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4" onClick={(event) => event.target === event.currentTarget && onClose()}>
       <div role="dialog" aria-modal="true" aria-label="Ảnh giao hàng" className="max-h-[calc(100vh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl bg-background shadow-xl">
         <div className="relative flex h-72 items-center justify-center bg-muted">
           {photo.isLoading ? <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /> : photo.data ? (
@@ -347,7 +360,7 @@ export function PhotoDialog({ task, onClose }: { task: AdminTask; onClose: () =>
         </div>
       </div>
     </div>
-  );
+  , document.body);
 }
 
 /* ------------------------------------------------------------------ assignments */
