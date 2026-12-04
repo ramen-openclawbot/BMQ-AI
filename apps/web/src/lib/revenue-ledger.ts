@@ -11,6 +11,10 @@ export type RevenueLine = {
   customer_name: string;
   quantity: number | null;
   gross_revenue: number | null;
+  vat_rate: number | null;
+  vat_rate_overridden: boolean;
+  vat_amount: number;
+  total_with_vat: number;
   source_type: string;
   approval_status: string;
   raw_payload: unknown;
@@ -38,7 +42,7 @@ export async function fetchAllRevenueLines(period: string, controlledOnly: boole
     let q = db
       .from("revenue_ledger_lines")
       .select(
-        "id,period,revenue_date,channel,source_tab,customer_id,parent_customer_id,customer_name,quantity,gross_revenue,source_type,approval_status,raw_payload,source_document:revenue_source_documents!inner(status)",
+        "id,period,revenue_date,channel,source_tab,customer_id,parent_customer_id,customer_name,quantity,gross_revenue,vat_rate,vat_rate_overridden,vat_amount,total_with_vat,source_type,approval_status,raw_payload,source_document:revenue_source_documents!inner(status)",
       )
       .eq("period", period)
       .order("revenue_date", { ascending: true })

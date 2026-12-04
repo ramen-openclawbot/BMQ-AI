@@ -13,6 +13,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useAuth } from "@/contexts/AuthContext";
+import { LineVatFields } from "@/components/revenue/LineVatFields";
+import { amountIncludesVat, lineVatPatch, type LineVatEdit } from "@/lib/revenue-vat";
 import { useToast } from "@/hooks/use-toast";
 import { LoadingState } from "@/components/ui/loading";
 import { fetchAllRevenueLines } from "@/lib/revenue-ledger";
@@ -42,6 +44,10 @@ type RevenueLine = {
   quantity: number | null;
   unit_price: number | null;
   gross_revenue: number | null;
+  vat_rate: number | null;
+  vat_rate_overridden: boolean;
+  vat_amount: number;
+  total_with_vat: number;
   source_type: string;
   approval_status: string;
   audit_status: string;
@@ -67,11 +73,15 @@ type RevenueUpdatePayload = {
   revenue_date: string;
   invoice_no: string | null;
   customer_name: string;
+  customer_id?: string | null;
+  parent_customer_id?: string | null;
   product_name: string | null;
   item_note: string | null;
   quantity: number;
   unit_price: number;
   gross_revenue: number;
+  vat_rate?: number | null;
+  reset_vat_override?: true;
   approval_status: string;
   audit_status: "adjusted";
   confidence_status: "manual_review";
@@ -95,6 +105,8 @@ type ManualRevenuePayload = {
   period: string;
   revenue_date: string;
   channel: string;
+  customer_id: string | null;
+  parent_customer_id: string | null;
   customer_name: string;
   product_name: string | null;
   item_note: string | null;
@@ -141,7 +153,7 @@ type RevenueChannelQuery = PromiseLike<{ data: RevenueChannelRow[] | null; error
   range: (from: number, to: number) => RevenueChannelQuery;
 };
 
-type CustomerOption = { id: string; customer_name: string | null; customer_group: string | null; product_group: string | null };
+type CustomerOption = { id: string; customer_name: string | null; customer_group: string | null; product_group: string | null; supplied_by_npp_customer_id: string | null };
 type CustomerOptionQuery = PromiseLike<{ data: CustomerOption[] | null; error: { message?: string } | null }> & {
   eq: (column: string, value: boolean) => CustomerOptionQuery;
   order: (column: string, options: { ascending: boolean }) => CustomerOptionQuery;
@@ -213,6 +225,10 @@ const ledgerSnapshot = (row: RevenueLine) => ({
   quantity: row.quantity,
   unit_price: row.unit_price,
   gross_revenue: row.gross_revenue,
+  vat_rate: row.vat_rate,
+  vat_rate_overridden: row.vat_rate_overridden,
+  vat_amount: row.vat_amount,
+  total_with_vat: row.total_with_vat,
   approval_status: row.approval_status,
   audit_status: row.audit_status,
   confidence_status: row.confidence_status,
@@ -268,7 +284,7 @@ async function fetchAllRevenueSourceLines(period: string, channel: string, revie
   for (let from = 0; ; from += pageSize) {
     const baseQuery = db
       .from("revenue_ledger_lines")
-      .select("id,source_document_id,source_row_number,period,revenue_date,channel,source_tab,branch,invoice_no,customer_id,parent_customer_id,customer_name,product_name,item_note,quantity,unit_price,gross_revenue,source_type,approval_status,audit_status,confidence_status,review_status,reconciliation_status,raw_payload,source_document:revenue_source_documents!inner(status)")
+      .select("id,source_document_id,source_row_number,period,revenue_date,channel,source_tab,branch,invoice_no,customer_id,parent_customer_id,customer_name,product_name,item_note,quantity,unit_price,gross_revenue,vat_rate,vat_rate_overridden,vat_amount,total_with_vat,source_type,approval_status,audit_status,confidence_status,review_status,reconciliation_status,raw_payload,source_document:revenue_source_documents!inner(status)")
       .order("revenue_date", { ascending: true })
       .order("source_row_number", { ascending: true })
       .range(from, from + pageSize - 1);
@@ -311,7 +327,7 @@ async function fetchManualRevenueCustomers() {
   for (let from = 0; ; from += pageSize) {
     const { data, error } = await crmDb
       .from("mini_crm_customers")
-      .select("id,customer_name,customer_group,product_group")
+      .select("id,customer_name,customer_group,product_group,supplied_by_npp_customer_id")
       .eq("is_active", true)
       .order("customer_name", { ascending: true })
       .range(from, from + pageSize - 1);
@@ -387,6 +403,7 @@ export default function RevenueSourceDetail() {
   const [q, setQ] = useState("");
   const [editingLine, setEditingLine] = useState<RevenueLine | null>(null);
   const [editForm, setEditForm] = useState<RevenueEditForm | null>(null);
+  const [vatEdit, setVatEdit] = useState<LineVatEdit>({ mode: "keep", input: "" });
   const [manualDialogOpen, setManualDialogOpen] = useState(params.get("openAdd") === "1");
   const [manualForm, setManualForm] = useState<ManualRevenueForm>(() => buildManualRevenueForm(period, channel, revenueDate));
   const [saving, setSaving] = useState(false);
@@ -560,6 +577,7 @@ export default function RevenueSourceDetail() {
 
   const openEdit = (row: RevenueLine) => {
     setEditingLine(row);
+    setVatEdit({ mode: "keep", input: "" });
     setEditForm(buildEditForm(row));
   };
 
@@ -701,6 +719,8 @@ export default function RevenueSourceDetail() {
         period: manualForm.revenue_date.slice(0, 7),
         revenue_date: manualForm.revenue_date,
         channel: manualForm.channel,
+        customer_id: selectedCustomer.id,
+        parent_customer_id: selectedCustomer.supplied_by_npp_customer_id,
         customer_name: customerName,
         product_name: productName || null,
         item_note: itemNote || null,
@@ -748,6 +768,12 @@ export default function RevenueSourceDetail() {
       return;
     }
 
+    const vatPatch = lineVatPatch(vatEdit);
+    if (!vatPatch) {
+      toast({ title: "VAT phải là số từ 0 đến 100", variant: "destructive" });
+      return;
+    }
+
     setSaving(true);
     try {
       const quantity = toNumber(editForm.quantity);
@@ -773,6 +799,7 @@ export default function RevenueSourceDetail() {
         quantity,
         unit_price: unitPrice,
         gross_revenue: grossRevenue,
+        ...vatPatch,
         approval_status: editingLine.approval_status,
         audit_status: "adjusted",
         confidence_status: "manual_review",
@@ -1143,13 +1170,14 @@ export default function RevenueSourceDetail() {
                   <Input id="unit-price" inputMode="decimal" value={editForm.unit_price} onChange={(e) => updateEditField("unit_price", e.target.value)} />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="gross-revenue">Doanh thu</Label>
+                  <Label htmlFor="gross-revenue">{amountIncludesVat(editingLine?.raw_payload) ? "Doanh thu (đã gồm VAT)" : "Doanh thu (chưa VAT)"}</Label>
                   <Input id="gross-revenue" inputMode="decimal" value={editForm.gross_revenue} onChange={(e) => updateEditField("gross_revenue", e.target.value)} />
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="item-note">Ghi chú dòng</Label>
                   <Input id="item-note" value={editForm.item_note} onChange={(e) => updateEditField("item_note", e.target.value)} />
                 </div>
+                {editingLine ? <LineVatFields line={editingLine} gross={editForm.gross_revenue} value={vatEdit} onChange={setVatEdit} /> : null}
               </div>
               <div className="space-y-2">
                 <Label htmlFor="audit-note">Lý do sửa / audit note</Label>

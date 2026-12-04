@@ -11,6 +11,9 @@ import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { fetchAllPages } from "@/lib/npp-debt-pagination";
+import { amountIncludesVat, lineVatPatch, revenueLineVat, type LineVatEdit } from "@/lib/revenue-vat";
+import { CustomerVatCard } from "@/components/revenue/CustomerVatCard";
+import { LineVatFields } from "@/components/revenue/LineVatFields";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
@@ -48,6 +51,8 @@ type Customer = {
   is_npp?: boolean | null;
   supplied_by_npp_customer_id?: string | null;
   npp_management_fee_vnd?: number | string | null;
+  vat_rate?: number | string | null;
+  vat_effective_from?: string | null;
   is_active?: boolean | null;
 };
 
@@ -64,6 +69,10 @@ type LedgerLine = {
   quantity: number | string | null;
   unit_price: number | string | null;
   gross_revenue: number | string | null;
+  vat_rate: number | string | null;
+  vat_rate_overridden: boolean;
+  vat_amount: number | string;
+  total_with_vat: number | string;
   source_type: string | null;
   approval_status: string | null;
   audit_status?: string | null;
@@ -91,11 +100,15 @@ type RevenueUpdatePayload = {
   revenue_date: string;
   invoice_no: string | null;
   customer_name: string;
+  customer_id?: string | null;
+  parent_customer_id?: string | null;
   product_name: string | null;
   item_note: string | null;
   quantity: number;
   unit_price: number;
   gross_revenue: number;
+  vat_rate?: number | null;
+  reset_vat_override?: true;
   approval_status: string | null;
   audit_status: "adjusted";
   confidence_status: "manual_review";
@@ -111,6 +124,8 @@ type AgencySummary = {
   lines: LedgerLine[];
   quantity: number;
   gross: number;
+  vat: number;
+  receivable: number;
   managementFee: number;
   payable: number;
 };
@@ -179,6 +194,9 @@ const calculateGrossRevenueInput = (quantity: string, unitPrice: string) => {
   }
 };
 
+/** Receivable of one line = gross revenue (VAT-exclusive) + VAT. */
+const lineReceivable = (line: LedgerLine) => revenueLineVat(line).totalWithVat;
+
 const buildEditForm = (row: LedgerLine): RevenueEditForm => {
   const quantity = String(row.quantity ?? 0);
   const unitPrice = String(row.unit_price ?? 0);
@@ -204,6 +222,10 @@ const ledgerSnapshot = (row: LedgerLine) => ({
   quantity: row.quantity,
   unit_price: row.unit_price,
   gross_revenue: row.gross_revenue,
+  vat_rate: row.vat_rate,
+  vat_rate_overridden: row.vat_rate_overridden,
+  vat_amount: row.vat_amount,
+  total_with_vat: row.total_with_vat,
   approval_status: row.approval_status,
   audit_status: row.audit_status || null,
   confidence_status: row.confidence_status || null,
@@ -263,13 +285,14 @@ export default function NppDebtManagement() {
   const [expandedAgencyRevenuePage, setExpandedAgencyRevenuePage] = useState(1);
   const [editForm, setEditForm] = useState<RevenueEditForm | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [vatEdit, setVatEdit] = useState<LineVatEdit>({ mode: "keep", input: "" });
 
-  const { data: customers = [], isLoading: customersLoading } = useQuery<Customer[]>({
+  const { data: customers = [], isLoading: customersLoading, refetch: refetchCustomers } = useQuery<Customer[]>({
     queryKey: ["npp-debt-customers"],
     queryFn: async () => {
       const { data, error } = await debtDb
         .from("mini_crm_customers")
-        .select("id,customer_name,customer_group,product_group,is_npp,supplied_by_npp_customer_id,npp_management_fee_vnd,is_active")
+        .select("id,customer_name,customer_group,product_group,is_npp,supplied_by_npp_customer_id,npp_management_fee_vnd,vat_rate,vat_effective_from,is_active")
         .order("customer_name", { ascending: true });
       if (error) throw error;
       return data || [];
@@ -286,7 +309,7 @@ export default function NppDebtManagement() {
     enabled: Boolean(dateFrom && dateTo),
     queryFn: () => fetchAllPages((from, to) => ledgerDb
         .from("revenue_ledger_lines")
-        .select("id,revenue_date,invoice_no,channel,customer_id,parent_customer_id,customer_name,product_name,item_note,quantity,unit_price,gross_revenue,source_type,approval_status,audit_status,confidence_status,review_status,reconciliation_status,raw_payload,revenue_source_documents(status,source_name)")
+        .select("id,revenue_date,invoice_no,channel,customer_id,parent_customer_id,customer_name,product_name,item_note,quantity,unit_price,gross_revenue,vat_rate,vat_rate_overridden,vat_amount,total_with_vat,source_type,approval_status,audit_status,confidence_status,review_status,reconciliation_status,raw_payload,revenue_source_documents(status,source_name)")
         .eq("approval_status", "approved")
         .gte("revenue_date", dateFrom)
         .lte("revenue_date", dateTo)
@@ -351,7 +374,7 @@ export default function NppDebtManagement() {
     enabled: Boolean(hasViewedDebt && effectiveCustomerId && dateFrom && dateTo),
     queryFn: () => fetchAllPages((from, to) => ledgerDb
         .from("revenue_ledger_lines")
-        .select("id,revenue_date,invoice_no,channel,customer_id,parent_customer_id,customer_name,product_name,item_note,quantity,unit_price,gross_revenue,source_type,approval_status,audit_status,confidence_status,review_status,reconciliation_status,raw_payload,revenue_source_documents(status,source_name)")
+        .select("id,revenue_date,invoice_no,channel,customer_id,parent_customer_id,customer_name,product_name,item_note,quantity,unit_price,gross_revenue,vat_rate,vat_rate_overridden,vat_amount,total_with_vat,source_type,approval_status,audit_status,confidence_status,review_status,reconciliation_status,raw_payload,revenue_source_documents(status,source_name)")
         .eq("approval_status", "approved")
         .gte("revenue_date", dateFrom)
         .lte("revenue_date", dateTo)
@@ -368,7 +391,7 @@ export default function NppDebtManagement() {
 
     const ensureGroup = (id: string, name: string, customer: Customer | null) => {
       if (!groups.has(id)) {
-        groups.set(id, { id, name, customer, lines: [], quantity: 0, gross: 0, managementFee: Number(customer?.npp_management_fee_vnd || 0), payable: 0 });
+        groups.set(id, { id, name, customer, lines: [], quantity: 0, gross: 0, vat: 0, receivable: 0, managementFee: Number(customer?.npp_management_fee_vnd || 0), payable: 0 });
       }
       return groups.get(id)!;
     };
@@ -394,11 +417,14 @@ export default function NppDebtManagement() {
         : ensureGroup("unmapped", "Chưa map đại lý", null);
       group.lines.push(line);
       group.quantity += Number(line.quantity || 0);
-      group.gross += Number(line.gross_revenue || 0);
+      const lineAmounts = revenueLineVat(line);
+      group.gross += lineAmounts.grossRevenue;
+      group.vat += lineAmounts.vatAmount;
+      group.receivable += lineAmounts.totalWithVat;
     }
 
     return Array.from(groups.values())
-      .map((g) => ({ ...g, payable: g.gross - g.managementFee }))
+      .map((g) => ({ ...g, payable: g.receivable - g.managementFee }))
       .sort((a, b) => (b.gross - a.gross) || a.name.localeCompare(b.name, "vi"));
   }, [childAgencies, effectiveCustomerId, isSelectedNpp, ledgerLines, selectedCustomer?.customer_name]);
 
@@ -443,22 +469,24 @@ export default function NppDebtManagement() {
     if (!isSelectedNpp) {
       return directLines.reduce((acc, line) => ({
         quantity: acc.quantity + Number(line.quantity || 0),
-        gross: acc.gross + Number(line.gross_revenue || 0),
+        gross: acc.gross + revenueLineVat(line).grossRevenue,
+        receivable: acc.receivable + lineReceivable(line),
         managementFee: 0,
-        payable: acc.payable + Number(line.gross_revenue || 0),
+        payable: acc.payable + lineReceivable(line),
         lines: acc.lines + 1,
-      }), { quantity: 0, gross: 0, managementFee: 0, payable: 0, lines: 0 });
+      }), { quantity: 0, gross: 0, receivable: 0, managementFee: 0, payable: 0, lines: 0 });
     }
     return summaries.reduce((acc, row) => ({
       quantity: acc.quantity + row.quantity,
       gross: acc.gross + row.gross,
+      receivable: acc.receivable + row.receivable,
       managementFee: acc.managementFee + row.managementFee,
       payable: acc.payable + row.payable,
       lines: acc.lines + row.lines.length,
-    }), { quantity: 0, gross: 0, managementFee: 0, payable: 0, lines: 0 });
+    }), { quantity: 0, gross: 0, receivable: 0, managementFee: 0, payable: 0, lines: 0 });
   }, [directLines, isSelectedNpp, summaries]);
 
-  const remainingDebt = isSelectedNpp ? totals.payable : totals.gross;
+  const remainingDebt = totals.payable;
 
   const buildExportMutation = (sendEmail: boolean) => ({
     mutationFn: async (options?: DebtExportOptions) => {
@@ -529,6 +557,7 @@ export default function NppDebtManagement() {
 
   const openEdit = (line: LedgerLine) => {
     setEditingLine(line);
+    setVatEdit({ mode: "keep", input: "" });
     setEditForm(buildEditForm(line));
   };
 
@@ -564,6 +593,12 @@ export default function NppDebtManagement() {
       return;
     }
 
+    const vatPatch = lineVatPatch(vatEdit);
+    if (!vatPatch) {
+      toast({ title: "VAT phải là số từ 0 đến 100", variant: "destructive" });
+      return;
+    }
+
     setSavingEdit(true);
     try {
       const quantity = toNumber(editForm.quantity);
@@ -588,6 +623,7 @@ export default function NppDebtManagement() {
         quantity,
         unit_price: unitPrice,
         gross_revenue: grossRevenue,
+        ...vatPatch,
         approval_status: editingLine.approval_status,
         audit_status: "adjusted",
         confidence_status: "manual_review",
@@ -833,6 +869,10 @@ export default function NppDebtManagement() {
         <Card><CardHeader className="p-4 pb-3 md:p-6 md:pb-2"><CardDescription className="text-xs md:text-sm">{isSelectedNpp ? "Công nợ sau phí" : "Công nợ còn lại"}</CardDescription><CardTitle className="break-words text-base leading-tight md:text-2xl">{formatVnd(remainingDebt)}</CardTitle></CardHeader></Card>
       </div>
 
+      {selectedCustomer ? (
+        <CustomerVatCard customer={selectedCustomer} canEdit={canEditRevenue} onSaved={async () => { await Promise.all([refetchCustomers(), refetch()]); }} />
+      ) : null}
+
       <Card className="bg-card/80 shadow-card">
         <CardHeader className="space-y-1 px-4 py-4 md:px-6 md:py-6">
           <CardTitle className="text-lg md:text-2xl">{isSelectedNpp ? "Tổng công nợ NPP" : "Công nợ khách hàng"}</CardTitle>
@@ -859,6 +899,10 @@ export default function NppDebtManagement() {
                         <div className="font-medium">{formatVnd(row.gross)}</div>
                       </div>
                       <div>
+                        <div className="text-xs text-muted-foreground">VAT</div>
+                        <div className="font-medium">{formatVnd(row.vat)}</div>
+                      </div>
+                      <div>
                         <div className="text-xs text-muted-foreground">Phí quản lí</div>
                         <div className="font-medium">{formatVnd(row.managementFee)}</div>
                       </div>
@@ -877,11 +921,11 @@ export default function NppDebtManagement() {
                                 <div className="mt-1 text-xs text-muted-foreground">{line.revenue_date} • {line.item_note || getRouteCustomerName(line) || "-"}</div>
                               </div>
                               <div className="flex shrink-0 flex-col items-end gap-2 text-right">
-                                <div className="font-semibold">{formatVnd(Number(line.gross_revenue || 0))}</div>
+                                <div className="font-semibold">{formatVnd(lineReceivable(line))}</div>
                                 {renderEditButton(line)}
                               </div>
                             </div>
-                            <div className="mt-2 text-xs text-muted-foreground">SL {formatQty(Number(line.quantity || 0))} • Đơn giá {formatVnd(Number(line.unit_price || 0))}</div>
+                            <div className="mt-2 text-xs text-muted-foreground">Doanh thu {formatVnd(revenueLineVat(line).grossRevenue)} • VAT {formatVnd(revenueLineVat(line).vatAmount)} • SL {formatQty(Number(line.quantity || 0))} • Đơn giá {formatVnd(Number(line.unit_price || 0))}</div>
                           </div>
                         ))}
                         {row.lines.length === 0 && <div className="py-3 text-center text-sm text-muted-foreground">Chưa có dòng trong kỳ này.</div>}
@@ -901,6 +945,7 @@ export default function NppDebtManagement() {
                       <TableHead className="text-right">Số dòng</TableHead>
                       <TableHead className="text-right">Số lượng</TableHead>
                       <TableHead className="text-right">Tổng tiền bánh</TableHead>
+                      <TableHead className="text-right">VAT</TableHead>
                       <TableHead className="text-right">Phí quản lí</TableHead>
                       <TableHead className="text-right">Công nợ</TableHead>
                       <TableHead>Trạng thái</TableHead>
@@ -914,13 +959,14 @@ export default function NppDebtManagement() {
                           <TableCell className="text-right">{row.lines.length}</TableCell>
                           <TableCell className="text-right">{formatQty(row.quantity)}</TableCell>
                           <TableCell className="text-right">{formatVnd(row.gross)}</TableCell>
+                          <TableCell className="text-right">{formatVnd(row.vat)}</TableCell>
                           <TableCell className="text-right">{formatVnd(row.managementFee)}</TableCell>
                           <TableCell className="text-right font-semibold">{formatVnd(row.payable)}</TableCell>
                           <TableCell>{row.id === "unmapped" ? <Badge variant="destructive">Cần map</Badge> : <Badge>OK</Badge>}</TableCell>
                         </TableRow>
                         {expandedAgencyId === row.id && (
                           <TableRow key={`${row.id}-detail`}>
-                            <TableCell colSpan={7} className="bg-muted/30 p-0">
+                            <TableCell colSpan={8} className="bg-muted/30 p-0">
                               <div className="max-h-96 overflow-auto p-3">
                                 <Table>
                                   <TableHeader>
@@ -930,6 +976,8 @@ export default function NppDebtManagement() {
                                       <TableHead>Ghi chú</TableHead>
                                       <TableHead className="text-right">SL</TableHead>
                                       <TableHead className="text-right">Đơn giá</TableHead>
+                                      <TableHead className="text-right">Doanh thu</TableHead>
+                                      <TableHead className="text-right">VAT</TableHead>
                                       <TableHead className="text-right">Thành tiền</TableHead>
                                       <TableHead className="text-right">Thao tác</TableHead>
                                     </TableRow>
@@ -942,11 +990,13 @@ export default function NppDebtManagement() {
                                         <TableCell>{line.item_note || getRouteCustomerName(line) || "-"}</TableCell>
                                         <TableCell className="text-right">{formatQty(Number(line.quantity || 0))}</TableCell>
                                         <TableCell className="text-right">{formatVnd(Number(line.unit_price || 0))}</TableCell>
-                                        <TableCell className="text-right">{formatVnd(Number(line.gross_revenue || 0))}</TableCell>
+                                        <TableCell className="text-right">{formatVnd(revenueLineVat(line).grossRevenue)}</TableCell>
+                                        <TableCell className="text-right">{formatVnd(revenueLineVat(line).vatAmount)}</TableCell>
+                                        <TableCell className="text-right">{formatVnd(lineReceivable(line))}</TableCell>
                                         <TableCell className="text-right">{renderEditButton(line, "ml-auto")}</TableCell>
                                       </TableRow>
                                     ))}
-                                    {row.lines.length === 0 && <TableRow><TableCell colSpan={7} className="py-4 text-center text-muted-foreground">Chưa có dòng trong kỳ này.</TableCell></TableRow>}
+                                    {row.lines.length === 0 && <TableRow><TableCell colSpan={9} className="py-4 text-center text-muted-foreground">Chưa có dòng trong kỳ này.</TableCell></TableRow>}
                                   </TableBody>
                                 </Table>
                                 {row.lines.length > 0 && renderRevenuePagination(row.lines.length, expandedAgencyRevenuePageSafe, expandedAgencyRevenueTotalPages, setExpandedAgencyRevenuePage)}
@@ -957,7 +1007,7 @@ export default function NppDebtManagement() {
                       </Fragment>
                     ))}
                     {summaries.length === 0 && (
-                      <TableRow><TableCell colSpan={7} className="py-8 text-center text-muted-foreground">Chưa có dữ liệu công nợ cho NPP này.</TableCell></TableRow>
+                      <TableRow><TableCell colSpan={8} className="py-8 text-center text-muted-foreground">Chưa có dữ liệu công nợ cho NPP này.</TableCell></TableRow>
                     )}
                   </TableBody>
                 </Table>
@@ -974,12 +1024,12 @@ export default function NppDebtManagement() {
                         <div className="mt-1 text-xs text-muted-foreground">{line.revenue_date} • {line.channel || "-"}</div>
                       </div>
                       <div className="flex shrink-0 flex-col items-end gap-2 text-right">
-                        <div className="font-semibold text-primary">{formatVnd(Number(line.gross_revenue || 0))}</div>
+                        <div className="font-semibold text-primary">{formatVnd(lineReceivable(line))}</div>
                         {renderEditButton(line)}
                       </div>
                     </div>
                     <div className="mt-2 text-xs text-muted-foreground">{line.item_note || line.revenue_source_documents?.source_name || "-"}</div>
-                    <div className="mt-3 text-xs text-muted-foreground">SL {formatQty(Number(line.quantity || 0))} • Đơn giá {formatVnd(Number(line.unit_price || 0))}</div>
+                    <div className="mt-3 text-xs text-muted-foreground">Doanh thu {formatVnd(revenueLineVat(line).grossRevenue)} • VAT {formatVnd(revenueLineVat(line).vatAmount)} • SL {formatQty(Number(line.quantity || 0))} • Đơn giá {formatVnd(Number(line.unit_price || 0))}</div>
                   </div>
                 ))}
                 {directLines.length === 0 && <div className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">Chưa có dữ liệu công nợ cho khách hàng này.</div>}
@@ -996,6 +1046,7 @@ export default function NppDebtManagement() {
                       <TableHead>Ghi chú</TableHead>
                       <TableHead className="text-right">Số lượng</TableHead>
                       <TableHead className="text-right">Đơn giá</TableHead>
+                      <TableHead className="text-right">VAT</TableHead>
                       <TableHead className="text-right">Công nợ</TableHead>
                       <TableHead className="text-right">Thao tác</TableHead>
                     </TableRow>
@@ -1009,12 +1060,13 @@ export default function NppDebtManagement() {
                         <TableCell>{line.item_note || line.revenue_source_documents?.source_name || "-"}</TableCell>
                         <TableCell className="text-right">{formatQty(Number(line.quantity || 0))}</TableCell>
                         <TableCell className="text-right">{formatVnd(Number(line.unit_price || 0))}</TableCell>
-                        <TableCell className="text-right font-semibold">{formatVnd(Number(line.gross_revenue || 0))}</TableCell>
+                        <TableCell className="text-right">{formatVnd(revenueLineVat(line).vatAmount)}</TableCell>
+                        <TableCell className="text-right font-semibold">{formatVnd(lineReceivable(line))}</TableCell>
                         <TableCell className="text-right">{renderEditButton(line, "ml-auto")}</TableCell>
                       </TableRow>
                     ))}
                     {directLines.length === 0 && (
-                      <TableRow><TableCell colSpan={8} className="py-8 text-center text-muted-foreground">Chưa có dữ liệu công nợ cho khách hàng này.</TableCell></TableRow>
+                      <TableRow><TableCell colSpan={9} className="py-8 text-center text-muted-foreground">Chưa có dữ liệu công nợ cho khách hàng này.</TableCell></TableRow>
                     )}
                   </TableBody>
                 </Table>
@@ -1062,7 +1114,7 @@ export default function NppDebtManagement() {
                 <Input inputMode="decimal" value={editForm.unit_price} onChange={(event) => updateEditField("unit_price", event.target.value)} />
               </div>
               <div className="space-y-2 md:col-span-2">
-                <Label>Thành tiền / doanh thu</Label>
+                <Label>{amountIncludesVat(editingLine?.raw_payload) ? "Doanh thu (đã gồm VAT)" : "Doanh thu (chưa VAT)"}</Label>
                 <Input
                   inputMode="decimal"
                   value={editForm.gross_revenue}
@@ -1072,6 +1124,7 @@ export default function NppDebtManagement() {
                 />
                 <p className="text-xs text-muted-foreground">Tự tính = Số lượng × Đơn giá để tránh lệch công nợ.</p>
               </div>
+              {editingLine ? <LineVatFields line={editingLine} gross={editForm.gross_revenue} value={vatEdit} onChange={setVatEdit} /> : null}
               <div className="space-y-2 md:col-span-2">
                 <Label>Ghi chú nội bộ (không bắt buộc)</Label>
                 <Textarea value={editForm.audit_note} onChange={(event) => updateEditField("audit_note", event.target.value)} placeholder="Ví dụ: sửa theo số giao thực tế" />

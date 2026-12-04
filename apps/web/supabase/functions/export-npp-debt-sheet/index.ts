@@ -12,7 +12,7 @@ const COMPANY_HEADER_LINES = [
 ];
 const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
-type DbClient = ReturnType<typeof createClient>;
+type DbClient = ReturnType<typeof createClient<any, "public", any>>;
 type QueryError = { message?: string } | null;
 type Customer = {
   id: string;
@@ -35,6 +35,9 @@ type LedgerLine = {
   quantity?: number | string | null;
   unit_price?: number | string | null;
   gross_revenue?: number | string | null;
+  vat_rate?: number | string | null;
+  vat_amount?: number | string | null;
+  total_with_vat?: number | string | null;
   raw_payload?: unknown;
   approval_status?: string | null;
   revenue_source_documents?: { source_name?: string | null } | null;
@@ -53,6 +56,7 @@ type DebtGroup = {
   lines: LedgerLine[];
   quantity: number;
   gross: number;
+  vat: number;
   fee: number;
   payable: number;
 };
@@ -294,6 +298,49 @@ const lineBelongsToCustomer = (line: LedgerLine, customer: Customer) => {
 
 const sum = (lines: LedgerLine[], key: "quantity" | "gross_revenue") => lines.reduce((total, line) => total + Number(line[key] || 0), 0);
 
+const roundMoney = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+
+/** Rows with null VAT (historical rows before the VAT backfill) mean no VAT. */
+const lineVatAmount = (line: LedgerLine) => {
+  if (line.vat_amount !== null && line.vat_amount !== undefined && String(line.vat_amount).trim() !== "") {
+    return Number(line.vat_amount) || 0;
+  }
+  const rate = Number(line.vat_rate ?? 0);
+  if (!Number.isFinite(rate) || rate <= 0) return 0;
+  return roundMoney((Number(line.gross_revenue || 0) * rate) / 100);
+};
+
+const lineTotalWithVat = (line: LedgerLine) => {
+  if (line.total_with_vat !== null && line.total_with_vat !== undefined && String(line.total_with_vat).trim() !== "") {
+    return Number(line.total_with_vat) || 0;
+  }
+  return roundMoney(Number(line.gross_revenue || 0) + lineVatAmount(line));
+};
+
+const sumVat = (lines: LedgerLine[]) => roundMoney(lines.reduce((total, line) => total + lineVatAmount(line), 0));
+const sumReceivable = (lines: LedgerLine[]) => roundMoney(lines.reduce((total, line) => total + lineTotalWithVat(line), 0));
+
+const DEBT_LINE_PAGE_SIZE = 1000;
+
+async function fetchDebtLines(supabaseAdmin: DbClient, fromDate: string, toDate: string) {
+  const rows: LedgerLine[] = [];
+  for (let offset = 0; ; offset += DEBT_LINE_PAGE_SIZE) {
+    const { data, error } = await supabaseAdmin
+      .from("revenue_ledger_lines")
+      .select("id,revenue_date,channel,customer_id,parent_customer_id,customer_name,product_name,item_note,quantity,unit_price,gross_revenue,vat_rate,vat_amount,total_with_vat,raw_payload,approval_status,revenue_source_documents(source_name)")
+      .eq("approval_status", "approved")
+      .gte("revenue_date", fromDate)
+      .lte("revenue_date", toDate)
+      .order("revenue_date", { ascending: true })
+      .order("id", { ascending: true })
+      .range(offset, offset + DEBT_LINE_PAGE_SIZE - 1);
+    if (error) throw error;
+    const batch = (data || []) as LedgerLine[];
+    rows.push(...batch);
+    if (batch.length < DEBT_LINE_PAGE_SIZE) return rows;
+  }
+}
+
 const buildCustomerProductLabelMap = async (supabaseAdmin: DbClient, customerIds: string[]) => {
   const ids = Array.from(new Set(customerIds.filter(Boolean)));
   const map = new Map<string, CustomerProductLabel[]>();
@@ -422,7 +469,7 @@ function buildDebtWorkbookBytes(sheets: SheetData[]) {
   return new Uint8Array(bytes);
 }
 
-function buildDebtEmailHtml(input: { customerName: string; fromDate: string; toDate: string; payable: number; lineCount: number; isNpp: boolean; attachmentName: string }) {
+function buildDebtEmailHtml(input: { customerName: string; fromDate: string; toDate: string; payable: number; vat: number; lineCount: number; isNpp: boolean; attachmentName: string }) {
   return `
     <div style="font-family:Arial,sans-serif;line-height:1.55;color:#1f2937">
       <p>Kính gửi Quý khách hàng: <strong>${escapeHtml(input.customerName)}</strong>,</p>
@@ -430,6 +477,7 @@ function buildDebtEmailHtml(input: { customerName: string; fromDate: string; toD
       <table style="border-collapse:collapse;margin:12px 0">
         <tr><td style="padding:4px 12px 4px 0">Loại khách hàng</td><td><strong>${input.isNpp ? "NPP / đại lý cấp 1" : "Khách hàng trực tiếp"}</strong></td></tr>
         <tr><td style="padding:4px 12px 4px 0">Tổng số dòng doanh thu</td><td><strong>${input.lineCount}</strong></td></tr>
+        <tr><td style="padding:4px 12px 4px 0">VAT</td><td><strong>${formatVnd(input.vat)}</strong></td></tr>
         <tr><td style="padding:4px 12px 4px 0">Tổng công nợ cần đối soát</td><td><strong>${formatVnd(input.payable)}</strong></td></tr>
       </table>
       <p>File đính kèm: <strong>${escapeHtml(input.attachmentName)}</strong></p>
@@ -471,7 +519,7 @@ function buildMimeEmail(input: { from: string; to: string[]; cc: string[]; subje
   return parts.join("\r\n");
 }
 
-async function sendDebtEmail(input: { to: string[]; customerName: string; fromDate: string; toDate: string; spreadsheetName: string; payable: number; lineCount: number; isNpp: boolean; workbookBytes: Uint8Array; config: DebtEmailConfig; supabaseAdmin: DbClient }) {
+async function sendDebtEmail(input: { to: string[]; customerName: string; fromDate: string; toDate: string; spreadsheetName: string; payable: number; vat: number; lineCount: number; isNpp: boolean; workbookBytes: Uint8Array; config: DebtEmailConfig; supabaseAdmin: DbClient }) {
   const emailEnabled = (Deno.env.get("CUSTOMER_DEBT_EMAIL_ENABLED") || "true").toLowerCase() !== "false";
   if (!emailEnabled) return { skipped: true, reason: "CUSTOMER_DEBT_EMAIL_ENABLED=false" };
   const { senderEmail, cc, connectedEmail } = input.config;
@@ -555,17 +603,7 @@ serve(async (req) => {
       .order("customer_name", { ascending: true });
     if (childError) throw childError;
 
-    const { data: lines, error: lineError } = await supabaseAdmin
-      .from("revenue_ledger_lines")
-      .select("id,revenue_date,channel,customer_id,parent_customer_id,customer_name,product_name,item_note,quantity,unit_price,gross_revenue,raw_payload,approval_status,revenue_source_documents(source_name)")
-      .eq("approval_status", "approved")
-      .gte("revenue_date", fromDate)
-      .lte("revenue_date", toDate)
-      .order("revenue_date", { ascending: true })
-      .limit(10000);
-    if (lineError) throw lineError;
-
-    const allLines = (lines || []) as LedgerLine[];
+    const allLines = await fetchDebtLines(supabaseAdmin, fromDate, toDate);
     const childRows = (children || []) as Customer[];
     const productLabelsByCustomerId = await buildCustomerProductLabelMap(supabaseAdmin, [
       customerId,
@@ -578,12 +616,13 @@ serve(async (req) => {
     let summaryCount = 0;
     let emailLineCount = 0;
     let emailPayable = 0;
+    let emailVat = 0;
     if (isNpp) {
       const childById = new Map(childRows.map((c) => [c.id, c]));
       const childByName = new Map(childRows.map((c) => [normalizeText(c.customer_name), c]));
       const groups = new Map<string, DebtGroup>();
       const ensureGroup = (id: string, name: string, groupCustomer: Customer | null) => {
-        if (!groups.has(id)) groups.set(id, { id, name, customer: groupCustomer, lines: [], quantity: 0, gross: 0, fee: Number(groupCustomer?.npp_management_fee_vnd || 0), payable: 0 });
+        if (!groups.has(id)) groups.set(id, { id, name, customer: groupCustomer, lines: [], quantity: 0, gross: 0, vat: 0, fee: Number(groupCustomer?.npp_management_fee_vnd || 0), payable: 0 });
         return groups.get(id)!;
       };
       for (const c of childRows) ensureGroup(c.id, c.customer_name, c);
@@ -598,12 +637,14 @@ serve(async (req) => {
         const group = groupCustomer ? ensureGroup(groupCustomer.id, groupCustomer.customer_name, groupCustomer) : ensureGroup("unmapped", "Chưa map đại lý", null);
         group.lines.push(line);
         group.quantity += Number(line.quantity || 0);
-        group.gross += Number(line.gross_revenue || 0);
+        group.gross = roundMoney(group.gross + Number(line.gross_revenue || 0));
+        group.vat = roundMoney(group.vat + lineVatAmount(line));
       }
-      const summaries = Array.from(groups.values()).map((g) => ({ ...g, payable: g.gross - g.fee })).sort((a, b) => b.gross - a.gross);
+      const summaries = Array.from(groups.values()).map((g) => ({ ...g, payable: roundMoney(g.gross + g.vat - g.fee) })).sort((a, b) => b.gross - a.gross);
       summaryCount = summaries.length;
       emailLineCount = summaries.reduce((s, g) => s + g.lines.length, 0);
-      emailPayable = summaries.reduce((s, g) => s + g.payable, 0);
+      emailPayable = roundMoney(summaries.reduce((s, g) => s + g.payable, 0));
+      emailVat = roundMoney(summaries.reduce((s, g) => s + g.vat, 0));
 
       const totalValues = [
         ...COMPANY_HEADER_LINES.map((line) => [line]),
@@ -611,11 +652,11 @@ serve(async (req) => {
         [`${customerName} • Từ ${vnDate(fromDate)} đến ${vnDate(toDate)}`],
         [`Email nhận công nợ: ${recipientEmails.join(", ") || "Chưa có email nhận công nợ"}`],
         [],
-        ["Đại lý", "Số lượng", "Tổng tiền bánh", "Phí quản lí", "Công nợ phải thanh toán"],
-        ...summaries.map((g) => [g.name, g.quantity, g.gross, g.fee, g.payable]),
-        ["TỔNG", summaries.reduce((s, g) => s + g.quantity, 0), summaries.reduce((s, g) => s + g.gross, 0), summaries.reduce((s, g) => s + g.fee, 0), summaries.reduce((s, g) => s + g.payable, 0)],
+        ["Đại lý", "Số lượng", "Tổng tiền bánh", "VAT", "Phí quản lí", "Công nợ phải thanh toán"],
+        ...summaries.map((g) => [g.name, g.quantity, g.gross, g.vat, g.fee, g.payable]),
+        ["TỔNG", summaries.reduce((s, g) => s + g.quantity, 0), summaries.reduce((s, g) => s + g.gross, 0), summaries.reduce((s, g) => s + g.vat, 0), summaries.reduce((s, g) => s + g.fee, 0), summaries.reduce((s, g) => s + g.payable, 0)],
       ];
-      data.push({ range: "TOTAL!A1:E" + totalValues.length, values: totalValues });
+      data.push({ range: "TOTAL!A1:F" + totalValues.length, values: totalValues });
       for (const group of summaries.filter((x) => x.id !== "unmapped")) {
         const title = safeSheetTitle(group.name);
         const values = [
@@ -623,45 +664,52 @@ serve(async (req) => {
           ["SỔ CHI TIẾT CÔNG NỢ"],
           [`${group.name} • Từ ${vnDate(fromDate)} đến ${vnDate(toDate)}`],
           [],
-          ["Ngày", "Sản phẩm", "Số lượng", "Đơn giá", "Thành tiền"],
+          ["Ngày", "Sản phẩm", "Số lượng", "Đơn giá", "Doanh thu", "VAT", "Thành tiền"],
           ...group.lines.map((line) => [
             line.revenue_date,
             crmProductNameForLine(line, [group.id, line.customer_id, line.parent_customer_id, customerId], productLabelsByCustomerId),
             Number(line.quantity || 0),
             Number(line.unit_price || 0),
             Number(line.gross_revenue || 0),
+            lineVatAmount(line),
+            lineTotalWithVat(line),
           ]),
           [],
-          ["", "", "Tổng tiền bánh", "", group.gross],
-          ["", "", "Phí quản lí", "", -group.fee],
-          ["", "", "Công nợ phải thanh toán", "", group.payable],
+          ["", "", "", "", "Tổng tiền bánh", "", group.gross],
+          ["", "", "", "", "VAT", "", group.vat],
+          ["", "", "", "", "Phí quản lí", "", -group.fee],
+          ["", "", "", "", "Công nợ phải thanh toán", "", group.payable],
         ];
-        data.push({ range: sheetRange(title, "E", values.length), values });
+        data.push({ range: sheetRange(title, "G", values.length), values });
       }
     } else {
       const directLines = allLines.filter((line) => lineBelongsToCustomer(line, customer as Customer));
       summaryCount = directLines.length;
-      const gross = sum(directLines, "gross_revenue");
+      const gross = roundMoney(sum(directLines, "gross_revenue"));
+      const vat = sumVat(directLines);
+      const receivable = sumReceivable(directLines);
       const quantity = sum(directLines, "quantity");
       const openingBalance = Number(debtAdjustment?.opening_balance_vnd || 0);
       const amountCollected = Number(debtAdjustment?.amount_collected_vnd || 0);
-      const remainingDebt = openingBalance + gross - amountCollected;
+      const remainingDebt = roundMoney(openingBalance + receivable - amountCollected);
       const paymentDueDate = debtAdjustment?.payment_due_date ? vnDate(debtAdjustment.payment_due_date) : "";
       emailLineCount = directLines.length;
       emailPayable = remainingDebt;
+      emailVat = vat;
       const values = [
         ...COMPANY_HEADER_LINES.map((line) => [line]),
         ["SỔ CHI TIẾT CÔNG NỢ"],
         [`${customerName} • Từ ${vnDate(fromDate)} đến ${vnDate(toDate)}`],
         [`Email nhận công nợ: ${recipientEmails.join(", ") || "Chưa có email nhận công nợ"}`],
         [],
-        ["Dư đầu kỳ", "", "", "", "", openingBalance],
-        ["Doanh thu phát sinh", "", "", "", "", gross],
-        ["Đã thu", "", "", "", "", -amountCollected],
-        ["CÔNG NỢ CÒN LẠI", "", "", "", "", remainingDebt],
+        ["Dư đầu kỳ", "", "", "", "", "", "", openingBalance],
+        ["Doanh thu phát sinh", "", "", "", "", "", "", gross],
+        ["VAT", "", "", "", "", "", "", vat],
+        ["Đã thu", "", "", "", "", "", "", -amountCollected],
+        ["CÔNG NỢ CÒN LẠI", "", "", "", "", "", "", remainingDebt],
         ["Hạn thanh toán", paymentDueDate],
         [],
-        ["Ngày", "Kênh", "Sản phẩm", "Số lượng", "Đơn giá", "Công nợ"],
+        ["Ngày", "Kênh", "Sản phẩm", "Số lượng", "Đơn giá", "Doanh thu", "VAT", "Công nợ"],
         ...directLines.map((line) => [
           line.revenue_date,
           line.channel || "",
@@ -669,11 +717,13 @@ serve(async (req) => {
           Number(line.quantity || 0),
           Number(line.unit_price || 0),
           Number(line.gross_revenue || 0),
+          lineVatAmount(line),
+          lineTotalWithVat(line),
         ]),
         [],
-        ["", "", "TỔNG DOANH THU", quantity, "", gross],
+        ["", "", "TỔNG DOANH THU", quantity, "", gross, vat, receivable],
       ];
-      data.push({ range: `TOTAL!A1:F${values.length}`, values });
+      data.push({ range: `TOTAL!A1:H${values.length}`, values });
     }
 
     const workbookBytes = buildDebtWorkbookBytes(data);
@@ -694,6 +744,7 @@ serve(async (req) => {
         toDate,
         spreadsheetName,
         payable: emailPayable,
+        vat: emailVat,
         lineCount: emailLineCount,
         isNpp,
         workbookBytes,
@@ -746,7 +797,7 @@ serve(async (req) => {
       });
 
       const totalSheetId = sheetIdByTitle(spreadsheet, "TOTAL") ?? await getSheetId(accessToken, spreadsheetId, "TOTAL");
-      const totalColumnCount = isNpp ? 5 : 6;
+      const totalColumnCount = isNpp ? 6 : 8;
       await googleJson(accessToken, `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
         method: "POST",
         body: JSON.stringify({

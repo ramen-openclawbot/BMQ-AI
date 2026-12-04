@@ -2174,6 +2174,8 @@ export type Database = {
           product_group: string | null
           supplied_by_npp_customer_id: string | null
           updated_at: string
+          vat_effective_from: string | null
+          vat_rate: number | null
         }
         Insert: {
           address?: string | null
@@ -2191,6 +2193,8 @@ export type Database = {
           product_group?: string | null
           supplied_by_npp_customer_id?: string | null
           updated_at?: string
+          vat_effective_from?: string | null
+          vat_rate?: number | null
         }
         Update: {
           address?: string | null
@@ -2208,6 +2212,8 @@ export type Database = {
           product_group?: string | null
           supplied_by_npp_customer_id?: string | null
           updated_at?: string
+          vat_effective_from?: string | null
+          vat_rate?: number | null
         }
         Relationships: []
       }
@@ -3967,6 +3973,182 @@ export type Database = {
         }
         Relationships: []
       }
+      revenue_ledger_lines: {
+        Row: {
+          approval_status: string
+          audit_status: string
+          branch: string | null
+          channel: string
+          confidence_status: string
+          created_at: string
+          customer_code: string | null
+          customer_id: string | null
+          customer_name: string
+          customer_payable: number | null
+          gross_revenue: number
+          id: string
+          invoice_no: string | null
+          item_note: string | null
+          order_discount: number | null
+          order_gross: number | null
+          parent_customer_id: string | null
+          period: string
+          product_code: string | null
+          product_name: string | null
+          quantity: number
+          raw_payload: Json
+          reconciliation_status: string
+          revenue_date: string
+          review_status: string
+          source_document_id: string
+          source_ref: string | null
+          source_row_number: number
+          source_tab: string | null
+          source_type: string
+          total_with_vat: number
+          unit_price: number
+          updated_at: string
+          vat_amount: number
+          vat_rate: number | null
+          vat_rate_overridden: boolean
+        }
+        Insert: {
+          approval_status?: string
+          audit_status?: string
+          branch?: string | null
+          channel: string
+          confidence_status?: string
+          created_at?: string
+          customer_code?: string | null
+          customer_id?: string | null
+          customer_name: string
+          customer_payable?: number | null
+          gross_revenue?: number
+          id?: string
+          invoice_no?: string | null
+          item_note?: string | null
+          order_discount?: number | null
+          order_gross?: number | null
+          parent_customer_id?: string | null
+          period: string
+          product_code?: string | null
+          product_name?: string | null
+          quantity?: number
+          raw_payload?: Json
+          reconciliation_status?: string
+          revenue_date: string
+          review_status?: string
+          source_document_id: string
+          source_ref?: string | null
+          source_row_number: number
+          source_tab?: string | null
+          source_type: string
+          unit_price?: number
+          updated_at?: string
+          vat_rate?: number | null
+          vat_rate_overridden?: boolean
+        }
+        Update: {
+          approval_status?: string
+          audit_status?: string
+          branch?: string | null
+          channel?: string
+          confidence_status?: string
+          created_at?: string
+          customer_code?: string | null
+          customer_id?: string | null
+          customer_name?: string
+          customer_payable?: number | null
+          gross_revenue?: number
+          id?: string
+          invoice_no?: string | null
+          item_note?: string | null
+          order_discount?: number | null
+          order_gross?: number | null
+          parent_customer_id?: string | null
+          period?: string
+          product_code?: string | null
+          product_name?: string | null
+          quantity?: number
+          raw_payload?: Json
+          reconciliation_status?: string
+          revenue_date?: string
+          review_status?: string
+          source_document_id?: string
+          source_ref?: string | null
+          source_row_number?: number
+          source_tab?: string | null
+          source_type?: string
+          unit_price?: number
+          updated_at?: string
+          vat_rate?: number | null
+          vat_rate_overridden?: boolean
+        }
+        Relationships: []
+      }
+      customer_vat_rate_audit_logs: {
+        Row: {
+          actor_id: string | null
+          affected_line_count: number
+          after_effective_from: string | null
+          after_rate: number | null
+          before_effective_from: string | null
+          before_rate: number | null
+          created_at: string
+          customer_id: string
+          id: string
+        }
+        Insert: {
+          actor_id?: string | null
+          affected_line_count?: number
+          after_effective_from?: string | null
+          after_rate?: number | null
+          before_effective_from?: string | null
+          before_rate?: number | null
+          created_at?: string
+          customer_id: string
+          id?: string
+        }
+        Update: {
+          actor_id?: string | null
+          affected_line_count?: number
+          after_effective_from?: string | null
+          after_rate?: number | null
+          before_effective_from?: string | null
+          before_rate?: number | null
+          created_at?: string
+          customer_id?: string
+          id?: string
+        }
+        Relationships: []
+      }
+      customer_vat_rate_history: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          customer_id: string
+          effective_from: string
+          id: string
+          vat_rate: number | null
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          customer_id: string
+          effective_from: string
+          id?: string
+          vat_rate?: number | null
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          customer_id?: string
+          effective_from?: string
+          id?: string
+          vat_rate?: number | null
+        }
+        Relationships: []
+      }
     }
     Views: {
       cost_classification_category_summary: {
@@ -4053,6 +4235,32 @@ export type Database = {
       }
     }
     Functions: {
+      set_customer_vat: {
+        Args: {
+          _customer_id: string
+          _effective_from: string
+          _rate: number | null
+        }
+        Returns: {
+          address: string | null
+          created_at: string
+          customer_code: string | null
+          customer_group: string | null
+          customer_name: string
+          id: string
+          is_active: boolean
+          is_npp: boolean
+          order_lock_reason: string | null
+          order_locked: boolean
+          order_locked_at: string | null
+          order_locked_by: string | null
+          product_group: string | null
+          supplied_by_npp_customer_id: string | null
+          updated_at: string
+          vat_effective_from: string | null
+          vat_rate: number | null
+        }
+      }
       approve_payment_requests_with_unc: {
         Args: {
           p_evidence: Json
