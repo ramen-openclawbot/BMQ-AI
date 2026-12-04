@@ -385,9 +385,12 @@ function ledgerDisplayStatus(row: RevenueLine) {
 function customerMatchesManualChannel(customer: CustomerOption, channel: string) {
   const customerGroup = String(customer.customer_group || "").toLowerCase();
   const productGroup = String(customer.product_group || "").toLowerCase();
-  if (channel === "ĐẠI LÝ") return productGroup === "banhmi" && (customerGroup.includes("agency") || customerGroup.includes("point"));
+  // CRM may store a finished-SKU id instead of "banhmi" in product_group
+  // (e.g. Coopmart - Huỳnh Tấn Phát); anything that is not bánh ngọt counts as bánh mì.
+  const isBanhmi = productGroup !== "banhngot";
+  if (channel === "ĐẠI LÝ") return isBanhmi && (customerGroup.includes("agency") || customerGroup.includes("point"));
   if (channel === "BÁNH NGỌT") return productGroup === "banhngot";
-  if (channel === "B2B BMQ") return productGroup === "banhmi" && customerGroup === "b2b";
+  if (channel === "B2B BMQ") return isBanhmi && customerGroup === "b2b";
   if (channel === "Retail Kiosk") return customerGroup.includes("retail") || customerGroup.includes("kiosk") || productGroup.includes("retail");
   return true;
 }
