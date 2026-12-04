@@ -6,8 +6,11 @@
 #   <the delivery_tasks migration>
 #   <the driver_note migration>
 #   <the standing/extra-stops migration>
+#   <the delivery search unaccent migration>
+#   <the delivery-excluded destination migration>
 #   <body-only supabase/tests/delivery_tasks_dryrun.sql>
 #   <body-only supabase/tests/delivery_standing_extra_stops_dryrun.sql>
+#   <body-only supabase/tests/delivery_destination_excluded_dryrun.sql>
 #   rollback;
 # into one temporary SQL file and runs it through the linked Supabase project.
 # Every object is created inside a transaction that is always rolled back. After
@@ -20,18 +23,23 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIGRATION="$ROOT/supabase/migrations/20261125170000_delivery_tasks.sql"
 MIGRATION_NOTE="$ROOT/supabase/migrations/20261127120000_delivery_task_driver_note.sql"
 MIGRATION_STANDING="$ROOT/supabase/migrations/20261202150000_delivery_standing_and_extra_stops.sql"
+MIGRATION_SEARCH="$ROOT/supabase/migrations/20261203090000_delivery_search_unaccent.sql"
+MIGRATION_EXCLUDED="$ROOT/supabase/migrations/20261204150000_delivery_destination_excluded.sql"
 CHECK="$ROOT/supabase/tests/delivery_tasks_dryrun.sql"
 CHECK_STANDING="$ROOT/supabase/tests/delivery_standing_extra_stops_dryrun.sql"
+CHECK_EXCLUDED="$ROOT/supabase/tests/delivery_destination_excluded_dryrun.sql"
 PROJECT_REF="cxntbdvfsikwmitapony"
 
-for file in "$MIGRATION" "$MIGRATION_NOTE" "$MIGRATION_STANDING" "$CHECK" "$CHECK_STANDING"; do
+for file in "$MIGRATION" "$MIGRATION_NOTE" "$MIGRATION_STANDING" "$MIGRATION_SEARCH" \
+  "$MIGRATION_EXCLUDED" "$CHECK" "$CHECK_STANDING" "$CHECK_EXCLUDED"; do
   if [[ ! -f "$file" ]]; then
     echo "ERROR: missing $file" >&2
     exit 1
   fi
 done
 
-for file in "$MIGRATION" "$MIGRATION_STANDING" "$CHECK" "$CHECK_STANDING"; do
+for file in "$MIGRATION" "$MIGRATION_STANDING" "$MIGRATION_SEARCH" "$MIGRATION_EXCLUDED" \
+  "$CHECK" "$CHECK_STANDING" "$CHECK_EXCLUDED"; do
   if grep -Eq '^[[:space:]]*(begin|commit|rollback)[[:space:]]*;' "$file"; then
     echo "ERROR: $file must not contain BEGIN/COMMIT/ROLLBACK" >&2
     exit 1
@@ -52,9 +60,15 @@ trap cleanup EXIT
   printf '\n'
   cat "$MIGRATION_STANDING"
   printf '\n'
+  cat "$MIGRATION_SEARCH"
+  printf '\n'
+  cat "$MIGRATION_EXCLUDED"
+  printf '\n'
   cat "$CHECK"
   printf '\n'
   cat "$CHECK_STANDING"
+  printf '\n'
+  cat "$CHECK_EXCLUDED"
   printf '\n%s\n' 'rollback;'
 } > "$TMP_FILE"
 
@@ -75,6 +89,13 @@ select
       and table_name = 'delivery_destination_assignments'
       and column_name = 'weekdays'
   ) as weekdays_column,
+  (
+    select count(*)
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'delivery_destination_assignments'
+      and column_name = 'delivery_excluded'
+  ) as delivery_excluded_column,
   (
     select count(*)
     from information_schema.columns
@@ -125,7 +146,8 @@ select
       'cancel_delivery_extra_stop',
       'list_delivery_extra_stops',
       'search_delivery_destinations',
-      'delivery_extra_stops_guard_employee'
+      'delivery_extra_stops_guard_employee',
+      'set_delivery_destination_excluded'
     )
   ) as delivery_functions,
   (select count(*) from public.mini_crm_customers) as customer_count,

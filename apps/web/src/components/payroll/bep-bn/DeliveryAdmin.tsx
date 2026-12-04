@@ -47,6 +47,7 @@ interface AdminAssignment {
   has_location: boolean;
   weekdays?: number[] | null;
   active?: boolean;
+  delivery_excluded?: boolean;
 }
 interface SearchHit { id: string; customer_name: string; address: string | null; employee_code: string | null; weekdays: number[] | null; active: boolean | null }
 interface ExtraStop {
@@ -103,6 +104,9 @@ function rpcError(error: { message?: string } | null): Error {
   if (message.includes("delivery_extra_stop_task_completed")) return new Error("Điểm này đã giao xong ngày đó.");
   if (message.includes("delivery_extra_stop_task_reopened")) return new Error("Điểm này đang được mở lại để giao lại; xử lý xong rồi thêm.");
   if (message.includes("delivery_extra_stop_customer_inactive")) return new Error("Khách này đang ngưng hoạt động.");
+  if (message.includes("delivery_destination_reopened_task")) return new Error("Khách còn điểm giao đang mở lại để giao lại; xử lý xong rồi đánh dấu.");
+  if (message.includes("delivery_destination_locked_pending")) return new Error("Khách còn điểm chưa giao trong tháng lương đã khoá.");
+  if (message.includes("delivery_destination_excluded")) return new Error("Khách này đang đánh dấu Không giao hàng.");
   if (message.includes("delivery_employee_required")) return new Error("Chọn tài xế.");
   return new Error(message || "Có lỗi, vui lòng thử lại.");
 }
@@ -413,6 +417,23 @@ function AssignView({ drivers, canEdit }: { drivers: PayrollEmployee[]; canEdit:
     },
     onError: (error) => toast({ title: "Không lưu được", description: error instanceof Error ? error.message : "", variant: "destructive" }),
   });
+  const setExcluded = useMutation({
+    mutationFn: async (input: { row: AdminAssignment; excluded: boolean }) => {
+      const { error } = await rpc("set_delivery_destination_excluded", { p_customer_id: input.row.destination_customer_id, p_excluded: input.excluded });
+      if (error) throw rpcError(error);
+      return input;
+    },
+    onSuccess: (input) => {
+      void queryClient.invalidateQueries({ queryKey: ["delivery-admin"] });
+      toast({
+        title: input.excluded ? "Đã đánh dấu Không giao hàng" : "Đã bỏ đánh dấu",
+        description: input.excluded
+          ? `${input.row.destination_name} không còn điểm giao, kể cả khi có đơn.`
+          : `${input.row.destination_name} có đơn sẽ tạo điểm giao lại như thường.`,
+      });
+    },
+    onError: (error) => toast({ title: "Không lưu được", description: error instanceof Error ? error.message : "", variant: "destructive" }),
+  });
   const saveBase = useMutation({
     mutationFn: async (input: { code: string; base: number }) => {
       const { error } = await rpc("upsert_delivery_driver_setting", { p_employee_code: input.code, p_base_units: input.base });
@@ -430,8 +451,9 @@ function AssignView({ drivers, canEdit }: { drivers: PayrollEmployee[]; canEdit:
     return Number.isFinite(parsed) && parsed >= 0 && Math.abs(parsed * 4 - Math.round(parsed * 4)) < 1e-9 ? parsed : null;
   };
   const settingByCode = new Map((settings.data ?? []).map((row) => [row.employee_code, row]));
-  const rows = assignments.data ?? [];
-  const missing = rows.filter((row) => !row.employee_code).length;
+  // Customers marked "Không giao hàng" go to the bottom and never count as missing.
+  const rows = [...(assignments.data ?? [])].sort((a, b) => Number(!!a.delivery_excluded) - Number(!!b.delivery_excluded));
+  const missing = rows.filter((row) => !row.employee_code && !row.delivery_excluded).length;
 
   return (
     <div className="space-y-4">
@@ -508,16 +530,40 @@ function AssignView({ drivers, canEdit }: { drivers: PayrollEmployee[]; canEdit:
                   {rows.map((row) => {
                     const key = `units:${row.destination_customer_id}`;
                     const unitsValue = drafts[key] ?? fmt.format(num(row.units));
+                    const excluded = !!row.delivery_excluded;
+                    const busy = save.isPending || setExcluded.isPending;
                     return (
-                      <tr key={row.destination_customer_id} className={cn("border-b last:border-0", !row.employee_code && "bg-amber-50/70")}>
+                      <tr
+                        key={row.destination_customer_id}
+                        className={cn("border-b last:border-0", excluded ? "bg-muted/40 text-muted-foreground" : !row.employee_code && "bg-amber-50/70")}
+                        data-delivery-excluded={excluded ? "true" : undefined}
+                      >
                         <td className="px-2 py-2">
-                          <p className="font-medium">{row.destination_name}</p>
+                          <p className={cn("font-medium", excluded && "text-muted-foreground")}>{row.destination_name}</p>
                           {row.address ? <p className="max-w-[320px] truncate text-xs text-muted-foreground">{row.address}</p> : null}
+                          <div className="mt-1 flex flex-wrap items-center gap-2">
+                            {excluded ? (
+                              <span className="rounded-full bg-slate-200 px-2 py-0.5 text-xs font-medium text-slate-700">Không giao hàng</span>
+                            ) : null}
+                            {canEdit ? (
+                              <button
+                                type="button"
+                                className="text-xs font-medium text-primary underline-offset-2 hover:underline disabled:opacity-50"
+                                disabled={busy}
+                                onClick={() => {
+                                  if (!excluded && !window.confirm(`Đánh dấu "${row.destination_name}" là Không giao hàng? Điểm chưa giao của khách này sẽ bị huỷ và đơn mới không tạo điểm giao.`)) return;
+                                  setExcluded.mutate({ row, excluded: !excluded });
+                                }}
+                              >
+                                {excluded ? "Giao hàng lại" : "Không giao hàng"}
+                              </button>
+                            ) : null}
+                          </div>
                         </td>
                         <td className="px-2 py-2">
                           <Select
                             value={row.employee_code ?? UNASSIGNED}
-                            disabled={!canEdit || save.isPending}
+                            disabled={!canEdit || busy || excluded}
                             onValueChange={(value) => save.mutate({ row, employeeCode: value === UNASSIGNED ? null : value, units: num(row.units) })}
                           >
                             <SelectTrigger className="h-9 w-[180px]" aria-label={`Tài xế của ${row.destination_name}`}>
@@ -534,7 +580,7 @@ function AssignView({ drivers, canEdit }: { drivers: PayrollEmployee[]; canEdit:
                         <td className="px-2 py-2">
                           <WeekdayPicker
                             value={row.weekdays ?? null}
-                            disabled={!canEdit || save.isPending || !row.employee_code}
+                            disabled={!canEdit || busy || excluded || !row.employee_code}
                             label={row.destination_name}
                             onChange={(next) => save.mutate({ row, employeeCode: row.employee_code, units: num(row.units), weekdays: next })}
                           />
@@ -544,7 +590,7 @@ function AssignView({ drivers, canEdit }: { drivers: PayrollEmployee[]; canEdit:
                             className="ml-auto h-9 w-20 text-right"
                             inputMode="decimal"
                             value={unitsValue}
-                            disabled={!canEdit}
+                            disabled={!canEdit || excluded}
                             onChange={(event) => setDrafts((d) => ({ ...d, [key]: event.target.value }))}
                             onBlur={() => {
                               if (drafts[key] === undefined) return;
@@ -560,9 +606,11 @@ function AssignView({ drivers, canEdit }: { drivers: PayrollEmployee[]; canEdit:
                           />
                         </td>
                         <td className="px-2 py-2">
-                          <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", row.has_location ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800")}>
-                            {row.has_location ? "Đã có" : "Chưa có – tài xế sẽ lấy"}
-                          </span>
+                          {excluded ? <span className="text-xs">—</span> : (
+                            <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", row.has_location ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800")}>
+                              {row.has_location ? "Đã có" : "Chưa có – tài xế sẽ lấy"}
+                            </span>
+                          )}
                         </td>
                       </tr>
                     );
