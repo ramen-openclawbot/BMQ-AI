@@ -34,7 +34,7 @@ def assert_not_contains(text: str, needle: str, label: str) -> None:
 
 def test_new_migration_is_one_unapplied_body_only_file() -> None:
     source = read(NEW_MIGRATION)
-    assert_contains(source, "Applied to production 2026-12-04 after a rollback-only smoke on live data.", "not-applied header")
+    assert_contains(source, "This migration has NOT been applied to production.", "not-applied header")
     assert not re.search(r"^\s*(begin|commit|rollback)\s*;", source, re.IGNORECASE | re.MULTILINE), (
         "migration must be body-only"
     )
