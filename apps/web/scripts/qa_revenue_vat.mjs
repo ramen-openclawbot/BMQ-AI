@@ -266,6 +266,18 @@ try {
     page = s.page;
     const edits = page.getByRole("button", { name: /^(Edit|Sửa)$/ }).locator("visible=true");
     await edits.first().waitFor();
+    const head = await page.locator("thead").last().innerText();
+    assert.match(head, /Doanh thu \(chưa thuế\)/i); assert.match(head, /Công nợ phải thu \(gồm thuế\)/i);
+    const bodyText = await page.locator("tbody").last().innerText();
+    assert.match(bodyText, /2\.484\.000/); assert.match(bodyText, /VAT 8%/); assert.match(bodyText, /đã gồm VAT/);
+    // 2.484.000 + 2.205.000 + 1.080.000
+    const total = page.locator("[data-receivable-total]");
+    assert.match(await total.innerText(), /5\.769\.000/);
+    assert.ok((await overflow(page)) <= 0, "sources overflow " + w);
+    await total.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${EVIDENCE}/summary-${w}.png` });
+    await page.locator("table").last().evaluate((t) => { t.scrollIntoView({ block: "center" }); for (let n = t.parentElement; n; n = n.parentElement) if (n.scrollWidth > n.clientWidth) n.scrollLeft = n.scrollWidth; });
+    await page.screenshot({ path: `${EVIDENCE}/table-${w}.png` });
     const openRow = async (i) => { await edits.nth(i).click(); dialog = page.getByRole("dialog"); await dialog.locator("[data-line-vat]").waitFor(); };
     const close = async () => { await page.keyboard.press("Escape"); await page.getByRole("dialog").waitFor({ state: "detached" }); };
     await openRow(0);
