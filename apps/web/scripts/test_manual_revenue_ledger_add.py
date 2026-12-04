@@ -42,7 +42,7 @@ def test_manual_revenue_ui_has_required_staff_flow() -> None:
     text = UI.read_text(encoding="utf-8")
     required = [
         "add_manual_revenue_ledger_line",
-        "+ Thêm dòng doanh thu",
+        "Thêm dòng doanh thu",
         "Thêm vào Doanh thu đã kiểm soát",
         "Bổ sung doanh thu thủ công từ vận hành",
         "evidence_note: autoNote",

@@ -280,6 +280,12 @@ try {
     await page.screenshot({ path: `${EVIDENCE}/summary-${w}.png` });
     await page.locator("table").last().evaluate((t) => { t.scrollIntoView({ block: "center" }); for (let n = t.parentElement; n; n = n.parentElement) if (n.scrollWidth > n.clientWidth) n.scrollLeft = n.scrollWidth; });
     await page.screenshot({ path: `${EVIDENCE}/table-${w}.png` });
+    if (viewport.width < 768) {
+      const list = page.locator("[data-revenue-mobile-list]");
+      assert.equal(await list.locator("li").count(), 3, "mobile list shows every row " + w);
+      await list.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${EVIDENCE}/list-${w}.png` });
+    }
     const openRow = async (i) => { await edits.nth(i).click(); dialog = page.getByRole("dialog"); await dialog.locator("[data-line-vat]").waitFor(); };
     const close = async () => { await page.keyboard.press("Escape"); await page.getByRole("dialog").waitFor({ state: "detached" }); };
     await openRow(0);

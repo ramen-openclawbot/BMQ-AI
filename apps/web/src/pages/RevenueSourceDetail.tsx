@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Database, FileSpreadsheet, Filter, Loader2, PencilLine, Plus, Search } from "lucide-react";
+import { ArrowLeft, Database, FileSpreadsheet, Loader2, PencilLine, Plus, Search } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { LineVatFields } from "@/components/revenue/LineVatFields";
 import { amountIncludesVat, displayNetRevenue, lineVatPatch, revenueLineVat, sumRevenueAndReceivable, type LineVatEdit } from "@/lib/revenue-vat";
 import { useToast } from "@/hooks/use-toast";
+import { cn } from "@/lib/utils";
 import { LoadingState } from "@/components/ui/loading";
 import { fetchAllRevenueLines } from "@/lib/revenue-ledger";
 import { buildHistoricalParentMap, previousRevenuePeriod, resolveCustomerRollup } from "@/lib/revenue-customer-rollup";
@@ -338,6 +339,24 @@ async function fetchManualRevenueCustomers() {
   }
 }
 
+/** 2026-12-04 → 04/12 (the year is in the month filter). */
+function shortDate(value: string | null | undefined): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(value || "");
+  return m ? `${m[3]}/${m[2]}` : value || "—";
+}
+
+/** Plain Vietnamese for the ingest source names stored on ledger lines. */
+function sourceLabel(value: string | null | undefined): string {
+  const v = String(value || "");
+  const map: Record<string, string> = {
+    "PO/email auto daily parse": "PO/email tự động",
+    po_email_parse: "PO/email",
+    invoice_import: "Hoá đơn",
+    manual_entry: "Nhập tay",
+  };
+  return map[v] || v || "—";
+}
+
 function statusBadge(status: string) {
   const labels: Record<string, string> = {
     approved: "Đã kiểm soát",
@@ -475,6 +494,7 @@ export default function RevenueSourceDetail() {
     // Same rule as the receivables page: only approved lines are collectable.
     receivable: sumRevenueAndReceivable(filtered.filter((r) => r.approval_status === "approved")),
     vatIncludedRows: filtered.filter((r) => amountIncludesVat(r.raw_payload)).length,
+    includedVat: filtered.filter((r) => r.approval_status === "approved").reduce((sum, r) => sum + displayNetRevenue(r).includedVat, 0),
     review: filtered.filter((r) => r.review_status === "needs_manual_review" || r.audit_status === "needs_review").length,
   }), [filtered]);
   const ledgerRowsTotalPages = Math.max(1, Math.ceil(filtered.length / REVENUE_ROWS_PAGE_SIZE));
@@ -557,6 +577,33 @@ export default function RevenueSourceDetail() {
     setParams(next, { replace: true });
   }, [dateFrom, dateTo, revenueDate, period, params, setParams]);
 
+  // Quick ranges in Vietnam time: one day sets both bounds; "Tháng này" drops them.
+  const vnToday = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date());
+  const vnYesterday = new Date(Date.parse(`${vnToday}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  const activeQuickRange = (() => {
+    const from = dateFrom || revenueDate;
+    const to = dateTo || revenueDate;
+    if (from && from === to && from === vnToday) return "today";
+    if (from && from === to && from === vnYesterday) return "yesterday";
+    if (!from && !to && period === vnToday.slice(0, 7)) return "month";
+    return "";
+  })();
+  const applyQuickRange = (key: "today" | "yesterday" | "month") => {
+    const next = new URLSearchParams(params);
+    next.delete("revenue_date");
+    if (key === "month") {
+      next.set("period", vnToday.slice(0, 7));
+      next.delete("date_from");
+      next.delete("date_to");
+    } else {
+      const day = key === "today" ? vnToday : vnYesterday;
+      next.set("period", day.slice(0, 7));
+      next.set("date_from", day);
+      next.set("date_to", day);
+    }
+    setParams(next);
+  };
+
   const clearLedgerFilters = () => {
     const next = new URLSearchParams(params);
     next.delete("channel");
@@ -574,10 +621,10 @@ export default function RevenueSourceDetail() {
       ? "Search customer/NPP/source. Đang xem ledger theo customer/NPP để lọc nhóm khách trong bảng."
       : "Search invoice/customer/product/review flag. Staff sửa dòng sai tại đây; mỗi lần lưu sẽ ghi audit log.";
   const searchPlaceholder = isQuantityFocus
-    ? "Search product/customer/source..."
+    ? "Tìm sản phẩm, khách, nguồn…"
     : isCustomersFocus
-      ? "Search customer/NPP/source..."
-      : "Search source lines…";
+      ? "Tìm khách, NPP, nguồn…"
+      : "Tìm số PO, khách, sản phẩm…";
 
   const openEdit = (row: RevenueLine) => {
     setEditingLine(row);
@@ -837,40 +884,32 @@ export default function RevenueSourceDetail() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <div className="space-y-2">
-          <Button variant="ghost" className="-ml-2" onClick={() => navigate(dashboardUrl)}>
-            <ArrowLeft className="mr-2 h-4 w-4" />Quay lại dashboard
+      <header className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between" data-revenue-source-header>
+        <div className="min-w-0 space-y-3">
+          <Button variant="ghost" size="sm" className="-ml-3 h-8 text-muted-foreground hover:text-foreground" onClick={() => navigate(dashboardUrl)}>
+            <ArrowLeft className="mr-1.5 h-4 w-4" />Quay lại dashboard
           </Button>
-          <div className="flex flex-wrap gap-2">
-            <Badge variant="secondary" className="gap-1"><Database className="h-3 w-3" />Source detail</Badge>
-            {isControlledLedgerScope ? <Badge variant="outline">Controlled ledger</Badge> : null}
-            {focusLabel ? <Badge variant="outline">{focusLabel}</Badge> : null}
-            {reviewLabel ? <Badge variant="outline">{reviewLabel}</Badge> : null}
-            {customerKey ? <Badge variant="outline" data-revenue-customer-filter>Khách: {customerKey}</Badge> : null}
-            {channel ? <Badge variant="outline">{channel}</Badge> : null}
-            {sourceDocumentId ? <Badge variant="outline">Auto daily source</Badge> : null}
-            {dateFrom || dateTo ? <Badge variant="outline">{dateFrom || "…"} → {dateTo || "…"}</Badge> : revenueDate ? <Badge variant="outline">{revenueDate}</Badge> : null}
+          <div className="space-y-1.5">
+            <h1 className="text-balance text-2xl font-display font-bold tracking-[-0.02em] sm:text-3xl">{isVi ? "Chi tiết nguồn doanh thu" : "Revenue source detail"}</h1>
+            <p className="max-w-[68ch] text-sm leading-relaxed text-muted-foreground">
+              {isVi
+                ? "Đối chiếu từng dòng doanh thu với nguồn gốc: PO, email, file đối soát. Số trên dashboard lấy từ các dòng đã kiểm soát."
+                : "Trace each ledger line back to source evidence, PO, and email. Parsed PO rows are operational evidence; dashboard numbers come from the controlled ledger."}
+              {isControlledLedgerScope ? " Đây là số vận hành đã kiểm soát, chưa phải số chốt kiểm toán." : ""}
+              {isCustomersFocus ? " Đang xem toàn bộ kỳ; dùng ô tìm kiếm để lọc khách hoặc NPP." : ""}
+            </p>
           </div>
+          {(focusLabel || reviewLabel || customerKey || sourceDocumentId) ? (
+            <div className="flex flex-wrap gap-1.5">
+              {focusLabel ? <Badge variant="outline" className="font-normal">{focusLabel}</Badge> : null}
+              {reviewLabel ? <Badge variant="outline" className="font-normal">{reviewLabel}</Badge> : null}
+              {customerKey ? <Badge variant="outline" className="font-normal" data-revenue-customer-filter>Khách: {customerKey}</Badge> : null}
+              {sourceDocumentId ? <Badge variant="outline" className="gap-1 font-normal"><Database className="h-3 w-3" />Nguồn tự động theo ngày</Badge> : null}
+            </div>
+          ) : null}
           {customerKey && !isLoading && filtered.length === 0 ? (
             <p className="max-w-xl text-sm text-muted-foreground" data-revenue-customer-empty>
               Khách này chưa có dòng doanh thu đã duyệt trong kỳ {period} (có thể chỉ có doanh thu ở kỳ trước).
-            </p>
-          ) : null}
-          <h1 className="text-3xl font-display font-bold">{isVi ? "Chi tiết nguồn doanh thu" : "Revenue source detail"}</h1>
-          <p className="max-w-3xl text-muted-foreground">
-            {isVi
-              ? "Trace từng dòng ledger về nguồn đối soát/PO/email. Dòng parse từ PO là evidence vận hành; số dashboard lấy từ ledger đã kiểm soát."
-              : "Trace each ledger line back to source evidence, PO, and email. Parsed PO rows are operational evidence; dashboard numbers come from the controlled ledger."}
-          </p>
-          {isControlledLedgerScope ? (
-            <p className="max-w-3xl text-sm text-muted-foreground">
-              Controlled ledger: Số vận hành đã kiểm soát, chưa phải final audit.
-            </p>
-          ) : null}
-          {isCustomersFocus ? (
-            <p className="max-w-3xl text-sm text-muted-foreground">
-              Đang xem toàn bộ ledger theo kỳ; dùng search/bảng để lọc customer hoặc NPP cần kiểm tra.
             </p>
           ) : null}
         </div>
@@ -886,14 +925,11 @@ export default function RevenueSourceDetail() {
               Export Google Sheet
             </Button>
           ) : null}
-          <Button variant="outline" onClick={openManualAdd} disabled={!canEdit} title={canEdit ? "Thêm dòng doanh thu thiếu PO/email" : "Cần quyền finance_revenue để thêm dòng doanh thu"}>
-            <Plus className="mr-2 h-4 w-4" />+ Thêm dòng doanh thu
-          </Button>
-          <Button variant={review ? "default" : "outline"} onClick={() => updateParam("review", review ? "" : "review_queue")}>
-            <Filter className="mr-2 h-4 w-4" />Cần audit
+          <Button onClick={openManualAdd} disabled={!canEdit} title={canEdit ? "Thêm dòng doanh thu thiếu PO/email" : "Cần quyền finance_revenue để thêm dòng doanh thu"}>
+            <Plus className="mr-2 h-4 w-4" />Thêm dòng doanh thu
           </Button>
         </div>
-      </div>
+      </header>
 
       {sheetExportMessage ? (
         <Card className={sheetExportResult?.webViewLink ? "border-emerald-400/30 bg-emerald-950/30" : sheetExportMessage.startsWith("Export Google Sheet thất bại") ? "border-destructive/40 bg-destructive/5" : "border-amber-400/30 bg-amber-950/25"}>
@@ -914,98 +950,156 @@ export default function RevenueSourceDetail() {
         </Card>
       ) : null}
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-        <Card><CardContent className="p-4"><div className="text-sm text-muted-foreground">Rows</div><div className="mt-1 text-2xl font-bold">{stats.rows}</div></CardContent></Card>
-        <Card><CardContent className="p-4"><div className="text-sm text-muted-foreground">{isQuantityFocus ? "Qty từ ledger" : "Qty"}</div><div className="mt-1 text-2xl font-bold">{numberFmt(stats.qty)}</div></CardContent></Card>
-        <Card><CardContent className="p-4"><div className="text-sm text-muted-foreground">Doanh thu (chưa thuế)</div><div className="mt-1 break-words text-2xl font-bold xl:text-xl 2xl:text-2xl">{vnd(stats.revenue)}</div>{stats.vatIncludedRows ? <div className="mt-1 text-xs text-muted-foreground">Đã tách VAT khỏi {stats.vatIncludedRows} dòng giá đã gồm VAT</div> : null}</CardContent></Card>
-        <Card data-receivable-total><CardContent className="p-4"><div className="text-sm text-muted-foreground">Công nợ phải thu (gồm thuế)</div><div className="mt-1 break-words text-2xl font-bold xl:text-xl 2xl:text-2xl">{vnd(stats.receivable.receivable)}</div><div className="mt-1 text-xs text-muted-foreground">VAT cộng thêm {vnd(stats.receivable.vatAmount)} · dòng đã duyệt</div></CardContent></Card>
-        <Card><CardContent className="p-4"><div className="text-sm text-muted-foreground">Need review</div><div className="mt-1 text-2xl font-bold">{stats.review}</div></CardContent></Card>
-      </div>
-
+      <section
+        aria-label="Tóm tắt doanh thu"
+        className="grid grid-cols-2 overflow-hidden rounded-2xl border bg-card lg:grid-cols-[1.4fr_1.2fr_1fr_1fr_1fr]"
+        data-revenue-summary
+      >
+        <div className="col-span-2 border-b p-4 sm:p-5 lg:col-span-1 lg:border-b-0 lg:border-r">
+          <div className="text-sm text-muted-foreground">Doanh thu (chưa thuế)</div>
+          <div className="mt-1 break-words text-[1.75rem] font-bold leading-tight tracking-[-0.02em] tabular-nums">{vnd(stats.revenue)}</div>
+          {stats.vatIncludedRows ? <div className="mt-1 text-xs text-muted-foreground">Đã tách VAT khỏi {stats.vatIncludedRows} dòng giá đã gồm VAT</div> : null}
+        </div>
+        <div className="col-span-2 border-b p-4 sm:p-5 lg:col-span-1 lg:border-b-0 lg:border-r" data-receivable-total>
+          <div className="text-sm text-muted-foreground">Công nợ phải thu (gồm thuế)</div>
+          <div className="mt-1 break-words text-xl font-semibold leading-tight tabular-nums">{vnd(stats.receivable.receivable)}</div>
+          <div className="mt-1 text-xs text-muted-foreground">Chỉ dòng đã duyệt · VAT cộng thêm {vnd(stats.receivable.vatAmount)}</div>
+        </div>
+        <div className="border-r p-4 sm:p-5">
+          <div className="text-sm text-muted-foreground">VAT</div>
+          <div className="mt-1 text-xl font-semibold leading-tight tabular-nums">{vnd(stats.receivable.vatAmount + stats.includedVat)}</div>
+          <div className="mt-1 text-xs text-muted-foreground">Gồm cả VAT trong giá</div>
+        </div>
+        <div className="p-4 sm:p-5 lg:border-r">
+          <div className="text-sm text-muted-foreground">{isQuantityFocus ? "Số lượng từ ledger" : "Số lượng"}</div>
+          <div className="mt-1 text-xl font-semibold leading-tight tabular-nums">{numberFmt(stats.qty)}</div>
+          <div className="mt-1 text-xs text-muted-foreground">{numberFmt(stats.rows)} dòng</div>
+        </div>
+        <button
+          type="button"
+          onClick={() => updateParam("review", review ? "" : "review_queue")}
+          aria-pressed={Boolean(review)}
+          className={cn(
+            "col-span-2 flex flex-col items-start justify-start border-t p-4 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:p-5 lg:col-span-1 lg:border-t-0",
+            stats.review > 0 && "bg-amber-50 hover:bg-amber-100/70",
+            review && "bg-muted",
+          )}
+          title={review ? "Bỏ lọc dòng cần soát" : "Chỉ xem dòng cần soát"}
+          data-revenue-review-toggle
+        >
+          <div className={cn("text-sm", stats.review > 0 ? "text-amber-800" : "text-muted-foreground")}>Cần soát</div>
+          <div className={cn("mt-1 text-xl font-semibold leading-tight tabular-nums", stats.review > 0 && "text-amber-900")}>{numberFmt(stats.review)}</div>
+          <div className={cn("mt-1 text-xs", stats.review > 0 ? "text-amber-800" : "text-muted-foreground")}>{review ? "Đang lọc · bấm để bỏ lọc" : stats.review > 0 ? "Bấm để xem các dòng này" : "Không có dòng cần soát"}</div>
+        </button>
+      </section>
       {error ? <Card className="border-destructive/40 bg-destructive/5"><CardContent className="p-4 text-sm text-destructive">Không đọc được revenue ledger.</CardContent></Card> : null}
 
-      <Card>
-        <CardHeader>
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div>
-              <CardTitle>Ledger source lines</CardTitle>
-              <CardDescription>{sourceLinesDescription}</CardDescription>
+      <section className="rounded-2xl border bg-card" aria-labelledby="ledger-lines-title" data-revenue-ledger>
+        <div className="space-y-4 border-b p-4 sm:p-5">
+          <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
+            <h2 id="ledger-lines-title" className="text-lg font-semibold">Các dòng doanh thu</h2>
+            <p className="text-sm text-muted-foreground" data-revenue-result-count>
+              {isLoading ? "Đang tải…" : `${numberFmt(filtered.length)} dòng${q.trim() ? " khớp tìm kiếm" : ""}`}
+            </p>
+          </div>
+          <p className="sr-only">{sourceLinesDescription}</p>
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chọn nhanh khoảng ngày">
+            {([
+              ["today", "Hôm nay"],
+              ["yesterday", "Hôm qua"],
+              ["month", "Tháng này"],
+            ] as const).map(([key, label]) => (
+              <Button
+                key={key}
+                type="button"
+                size="sm"
+                variant={activeQuickRange === key ? "default" : "outline"}
+                className="h-8 rounded-full px-3.5 text-xs"
+                onClick={() => applyQuickRange(key)}
+                aria-pressed={activeQuickRange === key}
+              >
+                {label}
+              </Button>
+            ))}
+            <Button type="button" size="sm" variant="ghost" className="h-8 px-3 text-xs text-muted-foreground" onClick={clearLedgerFilters}>Xóa lọc</Button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[repeat(4,minmax(0,1fr))_minmax(0,2fr)]">
+            <div className="space-y-1">
+              <Label htmlFor="ledger-period-filter" className="text-xs text-muted-foreground">Tháng</Label>
+              <Input
+                id="ledger-period-filter"
+                type="month"
+                value={period}
+                onChange={(e) => updateMonthFilter(e.target.value)}
+                title="Lọc ledger theo tháng/kỳ doanh thu"
+              />
             </div>
-            <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-7">
-              <div className="space-y-1">
-                <Label htmlFor="ledger-period-filter" className="text-xs text-muted-foreground">Tháng</Label>
-                <Input
-                  id="ledger-period-filter"
-                  type="month"
-                  value={period}
-                  onChange={(e) => updateMonthFilter(e.target.value)}
-                  title="Lọc ledger theo tháng/kỳ doanh thu"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="ledger-date-from-filter" className="text-xs text-muted-foreground">Từ ngày</Label>
-                <Input
-                  id="ledger-date-from-filter"
-                  type="date"
-                  value={dateFromInput}
-                  onChange={(e) => updateDateRangeFilter("date_from", e.target.value)}
-                  title="Lọc ledger từ ngày doanh thu"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="ledger-date-to-filter" className="text-xs text-muted-foreground">Đến ngày</Label>
-                <Input
-                  id="ledger-date-to-filter"
-                  type="date"
-                  value={dateToInput}
-                  onChange={(e) => updateDateRangeFilter("date_to", e.target.value)}
-                  title="Lọc ledger đến ngày doanh thu"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="ledger-channel-filter" className="text-xs text-muted-foreground">Kênh bán hàng</Label>
-                <select
-                  id="ledger-channel-filter"
-                  value={channel}
-                  onChange={(e) => updateParam("channel", e.target.value)}
-                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                  title="Lọc ledger theo kênh bán hàng"
-                >
-                  <option value="">Tất cả kênh</option>
-                  {Array.from(new Set([channel, ...channelOptions].filter(Boolean))).map((option) => (
-                    <option key={option} value={option}>{option}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="space-y-1 xl:col-span-2">
-                <Label htmlFor="ledger-search-filter" className="text-xs text-muted-foreground">Tìm kiếm</Label>
-                <div className="relative">
-                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-                  <Input id="ledger-search-filter" value={q} onChange={(e) => setQ(e.target.value)} placeholder={searchPlaceholder} className="pl-9" />
-                </div>
-              </div>
-              <div className="flex items-end">
-                <Button variant="ghost" className="w-full" onClick={clearLedgerFilters}>Xóa lọc</Button>
+            <div className="space-y-1">
+              <Label htmlFor="ledger-date-from-filter" className="text-xs text-muted-foreground">Từ ngày</Label>
+              <Input
+                id="ledger-date-from-filter"
+                type="date"
+                value={dateFromInput}
+                onChange={(e) => updateDateRangeFilter("date_from", e.target.value)}
+                title="Lọc ledger từ ngày doanh thu"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="ledger-date-to-filter" className="text-xs text-muted-foreground">Đến ngày</Label>
+              <Input
+                id="ledger-date-to-filter"
+                type="date"
+                value={dateToInput}
+                onChange={(e) => updateDateRangeFilter("date_to", e.target.value)}
+                title="Lọc ledger đến ngày doanh thu"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="ledger-channel-filter" className="text-xs text-muted-foreground">Kênh bán hàng</Label>
+              <select
+                id="ledger-channel-filter"
+                value={channel}
+                onChange={(e) => updateParam("channel", e.target.value)}
+                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                title="Lọc ledger theo kênh bán hàng"
+              >
+                <option value="">Tất cả kênh</option>
+                {Array.from(new Set([channel, ...channelOptions].filter(Boolean))).map((option) => (
+                  <option key={option} value={option}>{option}</option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1 sm:col-span-2 lg:col-span-1">
+              <Label htmlFor="ledger-search-filter" className="text-xs text-muted-foreground">Tìm kiếm</Label>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input id="ledger-search-filter" value={q} onChange={(e) => setQ(e.target.value)} placeholder={searchPlaceholder} className="pl-9" />
               </div>
             </div>
           </div>
-        </CardHeader>
-        <CardContent>
-          {isLoading ? (
-            <LoadingState flat rows={5} label="Đang tải…" />
-          ) : (
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Date</TableHead>
-                    <TableHead>Customer / source</TableHead>
-                    <TableHead>Product</TableHead>
-                    <TableHead className="text-right">Qty</TableHead>
-                    <TableHead className="text-right">Doanh thu (chưa thuế)</TableHead>
-                    <TableHead className="text-right">Công nợ phải thu (gồm thuế)</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+        </div>
+        {isLoading ? (
+          <div className="p-4 sm:p-5"><LoadingState flat rows={5} label="Đang tải…" /></div>
+        ) : filtered.length === 0 ? (
+          <div className="px-4 py-12 text-center sm:px-5" data-revenue-empty>
+            <p className="font-medium">Không có dòng doanh thu nào khớp bộ lọc</p>
+            <p className="mt-1 text-sm text-muted-foreground">Thử chọn tháng khác, bỏ lọc kênh hoặc xoá ô tìm kiếm.</p>
+            <Button variant="outline" size="sm" className="mt-4" onClick={clearLedgerFilters}>Xóa lọc</Button>
+          </div>
+        ) : (
+          <>
+            <div className="hidden max-h-[70vh] overflow-auto md:block" data-revenue-table-scroll>
+              <Table className="[&_td]:align-top">
+                <TableHeader className="sticky top-0 z-10 bg-card shadow-[0_1px_0_hsl(var(--border))]">
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead className="h-10 w-[92px] pl-5 text-xs">Ngày</TableHead>
+                    <TableHead className="h-10 text-xs">Khách / Nguồn</TableHead>
+                    <TableHead className="h-10 text-xs">Sản phẩm</TableHead>
+                    <TableHead className="h-10 text-right text-xs">SL</TableHead>
+                    <TableHead className="h-10 text-right text-xs">Doanh thu (chưa thuế)</TableHead>
+                    <TableHead className="h-10 text-right text-xs">Công nợ phải thu (gồm thuế)</TableHead>
+                    <TableHead className="h-10 text-xs">Trạng thái</TableHead>
+                    <TableHead className="h-10 w-12 pr-5"><span className="sr-only">Thao tác</span></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -1014,62 +1108,118 @@ export default function RevenueSourceDetail() {
                     const amounts = revenueLineVat(row);
                     const vatIncluded = amountIncludesVat(row.raw_payload);
                     const net = displayNetRevenue(row);
+                    const customer = String(raw.parent_customer_name || row.customer_name);
                     return (
-                      <TableRow key={row.id}>
-                        <TableCell className="whitespace-nowrap">{row.revenue_date}<div className="text-xs text-muted-foreground">#{row.source_row_number}</div></TableCell>
-                        <TableCell className="min-w-[260px]">
-                          <div className="font-medium">{String(raw.parent_customer_name || row.customer_name)}</div>
-                          <div className="text-xs text-muted-foreground">{row.customer_name}</div>
-                          <div className="text-xs text-muted-foreground">{row.source_tab || row.source_type} · {row.invoice_no || "no invoice"}</div>
+                      <TableRow key={row.id} className="group">
+                        <TableCell className="whitespace-nowrap py-3 pl-5 tabular-nums">
+                          {shortDate(row.revenue_date)}
+                          <div className="text-xs text-muted-foreground">#{row.source_row_number}</div>
                         </TableCell>
-                        <TableCell className="min-w-[220px]">{row.product_name || "—"}<div className="text-xs text-muted-foreground">{row.item_note || row.branch || ""}</div></TableCell>
-                        <TableCell className="text-right">{numberFmt(Number(row.quantity || 0))}</TableCell>
-                        <TableCell className="whitespace-nowrap text-right font-semibold">{vnd(net.net)}{vatIncluded ? <div className="text-xs font-normal text-muted-foreground">đã tách VAT {numberFmt(net.includedRate ?? 0)}%</div> : null}</TableCell>
-                        <TableCell className="whitespace-nowrap text-right font-semibold">
+                        <TableCell className="min-w-[220px] py-3">
+                          <div className="font-medium">{customer}</div>
+                          {row.customer_name !== customer ? <div className="text-xs text-muted-foreground">{row.customer_name}</div> : null}
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                            <span>{sourceLabel(row.source_tab || row.source_type)}</span>
+                            {row.invoice_no ? <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground/80">{row.invoice_no}</span> : null}
+                          </div>
+                        </TableCell>
+                        <TableCell className="min-w-[200px] py-3">
+                          {row.product_name || "—"}
+                          {row.item_note || row.branch ? <div className="text-xs text-muted-foreground">{row.item_note || row.branch}</div> : null}
+                        </TableCell>
+                        <TableCell className="py-3 text-right tabular-nums">{numberFmt(Number(row.quantity || 0))}</TableCell>
+                        <TableCell className="whitespace-nowrap py-3 text-right font-semibold tabular-nums">
+                          {vnd(net.net)}
+                          {vatIncluded ? <div className="text-xs font-normal text-muted-foreground">đã tách VAT {numberFmt(net.includedRate ?? 0)}%</div> : null}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap py-3 text-right tabular-nums">
                           {row.approval_status === "approved" ? (
                             <>
-                              {vnd(amounts.totalWithVat)}
-                              <div className="text-xs font-normal text-muted-foreground">{vatIncluded ? `gồm VAT ${numberFmt(net.includedRate ?? 0)}%: ${vnd(net.includedVat)}` : amounts.vatRate === null ? "chưa cài VAT" : `VAT ${numberFmt(amounts.vatRate)}%: ${vnd(amounts.vatAmount)}`}</div>
+                              <span className="font-semibold">{vnd(amounts.totalWithVat)}</span>
+                              <div className="text-xs text-muted-foreground">{vatIncluded ? `gồm VAT ${numberFmt(net.includedRate ?? 0)}%: ${vnd(net.includedVat)}` : amounts.vatRate === null ? "chưa cài VAT" : `VAT ${numberFmt(amounts.vatRate)}%: ${vnd(amounts.vatAmount)}`}</div>
                             </>
-                          ) : <span className="font-normal text-muted-foreground">—<div className="text-xs">chưa duyệt</div></span>}
+                          ) : <span className="text-muted-foreground">—<div className="text-xs">chưa duyệt</div></span>}
                         </TableCell>
-                        <TableCell>
-                          {statusBadge(ledgerDisplayStatus(row))}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex justify-end gap-2">
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={!canEdit}
-                              title={canEdit ? "Sửa dòng và ghi audit log" : "Cần quyền finance_revenue để sửa dòng doanh thu"}
-                              onClick={() => openEdit(row)}
-                            >
-                              <PencilLine className="mr-2 h-3.5 w-3.5" />Edit
-                            </Button>
-                          </div>
+                        <TableCell className="py-3">{statusBadge(ledgerDisplayStatus(row))}</TableCell>
+                        <TableCell className="py-2 pr-5 text-right">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                            disabled={!canEdit}
+                            aria-label="Sửa"
+                            title={canEdit ? "Sửa dòng và ghi audit log" : "Cần quyền finance_revenue để sửa dòng doanh thu"}
+                            onClick={() => openEdit(row)}
+                          >
+                            <PencilLine className="h-4 w-4" />
+                          </Button>
                         </TableCell>
                       </TableRow>
                     );
                   })}
                 </TableBody>
               </Table>
-              <div className="mt-4 flex flex-col gap-2 text-xs text-muted-foreground md:flex-row md:items-center md:justify-between">
-                <span>Mỗi trang tối đa 20 dòng doanh thu • {filtered.length} dòng</span>
-                <div className="flex items-center justify-between gap-2 md:justify-end">
-                  <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => setLedgerRowsPage((page) => Math.max(1, page - 1))} disabled={ledgerRowsPageSafe <= 1}>
-                    Trang trước
-                  </Button>
-                  <span className="min-w-[104px] text-center font-medium text-foreground">Trang doanh thu {ledgerRowsPageSafe}/{ledgerRowsTotalPages}</span>
-                  <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => setLedgerRowsPage((page) => Math.min(ledgerRowsTotalPages, page + 1))} disabled={ledgerRowsPageSafe >= ledgerRowsTotalPages}>
-                    Trang sau
-                  </Button>
-                </div>
+            </div>
+            <ul className="divide-y md:hidden" data-revenue-mobile-list>
+              {paginatedLedgerRows.map((row) => {
+                const raw = asRecord(row.raw_payload);
+                const amounts = revenueLineVat(row);
+                const vatIncluded = amountIncludesVat(row.raw_payload);
+                const net = displayNetRevenue(row);
+                return (
+                  <li key={row.id} className="space-y-2 px-4 py-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="font-medium leading-snug">{row.product_name || "—"}</div>
+                        <div className="mt-0.5 text-xs text-muted-foreground">
+                          {String(raw.parent_customer_name || row.customer_name)} · {shortDate(row.revenue_date)} · SL {numberFmt(Number(row.quantity || 0))}
+                        </div>
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="-mr-2 h-9 w-9 shrink-0 text-muted-foreground"
+                        disabled={!canEdit}
+                        aria-label="Sửa"
+                        onClick={() => openEdit(row)}
+                      >
+                        <PencilLine className="h-4 w-4" />
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 text-sm">
+                      <div>
+                        <div className="text-xs text-muted-foreground">Chưa thuế</div>
+                        <div className="font-semibold tabular-nums">{vnd(net.net)}</div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-xs text-muted-foreground">Công nợ gồm thuế</div>
+                        <div className="font-semibold tabular-nums">{row.approval_status === "approved" ? vnd(amounts.totalWithVat) : "—"}</div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                      {statusBadge(ledgerDisplayStatus(row))}
+                      {row.invoice_no ? <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground/80">{row.invoice_no}</span> : null}
+                      {vatIncluded ? <span>đã tách VAT {numberFmt(net.includedRate ?? 0)}%</span> : null}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="flex flex-col gap-2 border-t px-4 py-3 text-xs text-muted-foreground sm:px-5 md:flex-row md:items-center md:justify-between">
+              <span>Mỗi trang tối đa 20 dòng doanh thu • {filtered.length} dòng</span>
+              <div className="flex items-center justify-between gap-2 md:justify-end">
+                <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => setLedgerRowsPage((page) => Math.max(1, page - 1))} disabled={ledgerRowsPageSafe <= 1}>
+                  Trang trước
+                </Button>
+                <span className="min-w-[104px] text-center font-medium tabular-nums text-foreground">Trang doanh thu {ledgerRowsPageSafe}/{ledgerRowsTotalPages}</span>
+                <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => setLedgerRowsPage((page) => Math.min(ledgerRowsTotalPages, page + 1))} disabled={ledgerRowsPageSafe >= ledgerRowsTotalPages}>
+                  Trang sau
+                </Button>
               </div>
             </div>
-          )}
-        </CardContent>
-      </Card>
+          </>
+        )}
+      </section>
 
       <Dialog open={manualDialogOpen} onOpenChange={(open) => { if (!open) closeManualAdd(); else setManualDialogOpen(true); }}>
         <DialogContent className="max-h-[92vh] max-w-4xl overflow-y-auto">
