@@ -8,10 +8,15 @@
 #   <the standing/extra-stops migration>
 #   <the delivery search unaccent migration>
 #   <the delivery-excluded destination migration>
+#   <the delivery task transfers migration>
 #   <body-only supabase/tests/delivery_tasks_dryrun.sql>
 #   <body-only supabase/tests/delivery_standing_extra_stops_dryrun.sql>
 #   <body-only supabase/tests/delivery_destination_excluded_dryrun.sql>
+#   <body-only supabase/tests/delivery_task_transfers_dryrun.sql>
 #   rollback;
+# The kiosk dispatch migration (20261204170000) is already applied live and is
+# deliberately not replayed: its ALTER TABLE / trigger DDL would hold strong
+# locks on delivery_tasks and dealer_order_notifications for the whole check.
 # into one temporary SQL file and runs it through the linked Supabase project.
 # Every object is created inside a transaction that is always rolled back. After
 # the rollback it asserts that no new table/column/cron/bucket remains, that
@@ -25,13 +30,16 @@ MIGRATION_NOTE="$ROOT/supabase/migrations/20261127120000_delivery_task_driver_no
 MIGRATION_STANDING="$ROOT/supabase/migrations/20261202150000_delivery_standing_and_extra_stops.sql"
 MIGRATION_SEARCH="$ROOT/supabase/migrations/20261203090000_delivery_search_unaccent.sql"
 MIGRATION_EXCLUDED="$ROOT/supabase/migrations/20261204150000_delivery_destination_excluded.sql"
+MIGRATION_TRANSFER="$ROOT/supabase/migrations/20261205090000_delivery_task_transfers.sql"
 CHECK="$ROOT/supabase/tests/delivery_tasks_dryrun.sql"
 CHECK_STANDING="$ROOT/supabase/tests/delivery_standing_extra_stops_dryrun.sql"
 CHECK_EXCLUDED="$ROOT/supabase/tests/delivery_destination_excluded_dryrun.sql"
+CHECK_TRANSFER="$ROOT/supabase/tests/delivery_task_transfers_dryrun.sql"
 PROJECT_REF="cxntbdvfsikwmitapony"
 
 for file in "$MIGRATION" "$MIGRATION_NOTE" "$MIGRATION_STANDING" "$MIGRATION_SEARCH" \
-  "$MIGRATION_EXCLUDED" "$CHECK" "$CHECK_STANDING" "$CHECK_EXCLUDED"; do
+  "$MIGRATION_EXCLUDED" "$MIGRATION_TRANSFER" "$CHECK" "$CHECK_STANDING" \
+  "$CHECK_EXCLUDED" "$CHECK_TRANSFER"; do
   if [[ ! -f "$file" ]]; then
     echo "ERROR: missing $file" >&2
     exit 1
@@ -39,7 +47,8 @@ for file in "$MIGRATION" "$MIGRATION_NOTE" "$MIGRATION_STANDING" "$MIGRATION_SEA
 done
 
 for file in "$MIGRATION" "$MIGRATION_STANDING" "$MIGRATION_SEARCH" "$MIGRATION_EXCLUDED" \
-  "$CHECK" "$CHECK_STANDING" "$CHECK_EXCLUDED"; do
+  "$MIGRATION_TRANSFER" "$CHECK" "$CHECK_STANDING" "$CHECK_EXCLUDED" \
+  "$CHECK_TRANSFER"; do
   if grep -Eq '^[[:space:]]*(begin|commit|rollback)[[:space:]]*;' "$file"; then
     echo "ERROR: $file must not contain BEGIN/COMMIT/ROLLBACK" >&2
     exit 1
@@ -64,11 +73,15 @@ trap cleanup EXIT
   printf '\n'
   cat "$MIGRATION_EXCLUDED"
   printf '\n'
+  cat "$MIGRATION_TRANSFER"
+  printf '\n'
   cat "$CHECK"
   printf '\n'
   cat "$CHECK_STANDING"
   printf '\n'
   cat "$CHECK_EXCLUDED"
+  printf '\n'
+  cat "$CHECK_TRANSFER"
   printf '\n%s\n' 'rollback;'
 } > "$TMP_FILE"
 
@@ -82,6 +95,7 @@ select
   coalesce(to_regclass('public.delivery_tasks')::text, '') as tasks_table,
   coalesce(to_regclass('public.delivery_extra_stops')::text, '') as extra_stops_table,
   coalesce(to_regclass('public.payroll_bn_delivery_extras')::text, '') as extras_table,
+  coalesce(to_regclass('public.delivery_task_transfers')::text, '') as transfers_table,
   (
     select count(*)
     from information_schema.columns
@@ -147,7 +161,13 @@ select
       'list_delivery_extra_stops',
       'search_delivery_destinations',
       'delivery_extra_stops_guard_employee',
-      'set_delivery_destination_excluded'
+      'set_delivery_destination_excluded',
+      'delivery_employee_display_name',
+      'request_delivery_transfer',
+      'respond_delivery_transfer',
+      'cancel_delivery_transfer',
+      'list_my_delivery_transfers',
+      'list_delivery_transfers'
     )
   ) as delivery_functions,
   (select count(*) from public.mini_crm_customers) as customer_count,
@@ -192,4 +212,4 @@ if [[ "$QUERY_STATUS" -ne 0 ]]; then
   exit "$QUERY_STATUS"
 fi
 
-echo "Rollback verified: no delivery table/column/cron/bucket/policy remains; mini_crm_customers and payroll_bn_open_period_internal are unchanged."
+echo "Rollback verified: no delivery table/column/cron/bucket/policy remains; mini_crm_customers, delivery transfers and payroll_bn_open_period_internal are unchanged."

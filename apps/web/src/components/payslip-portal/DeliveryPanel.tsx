@@ -7,6 +7,8 @@ import { PayslipSessionExpiredError, type PayrollAttendanceSource } from "@/lib/
 import { getCurrentLocation, type GeolocationPoint, type GeolocationResult } from "@/lib/payslip-portal/geolocation";
 import { compressSelfie } from "@/lib/payslip-portal/selfie-compress";
 import type { DeliveryTask, DeliveryToday, PayrollDeliverySource } from "@/lib/payslip-portal/delivery-api";
+import type { PayrollDeliveryTransferSource } from "@/lib/payslip-portal/delivery-transfer-api";
+import { DeliveryTransferControls } from "@/components/payslip-portal/DeliveryTransfer";
 
 const BRAND_GRADIENT = { background: "linear-gradient(135deg, #e0578a 0%, #d2456f 100%)" };
 const WEEKDAYS = ["Chủ nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy"];
@@ -35,6 +37,8 @@ export interface DeliveryPanelProps {
   /** Used only for the shared photo + location consent. */
   attendance?: PayrollAttendanceSource;
   onSessionExpired: (message: string) => void;
+  /** Chuyển đơn cho nhân viên giao hàng khác; hidden when absent. */
+  transfers?: PayrollDeliveryTransferSource;
 }
 
 /**
@@ -45,7 +49,7 @@ export interface DeliveryPanelProps {
 /** Same limit as the server: code points after trimming. */
 const NOTE_MAX = 500;
 
-export function DeliveryPanel({ source, attendance, onSessionExpired }: DeliveryPanelProps) {
+export function DeliveryPanel({ source, attendance, onSessionExpired, transfers }: DeliveryPanelProps) {
   const [data, setData] = useState<DeliveryToday | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -174,6 +178,19 @@ export function DeliveryPanel({ source, attendance, onSessionExpired }: Delivery
           ))}
         </div>
       )}
+
+      {transfers ? (
+        <DeliveryTransferControls
+          source={transfers}
+          today={data.deliveryDate}
+          todayPending={todayTasks.filter((task) => task.status === "pending").length}
+          onChanged={(message) => {
+            setToast(message);
+            void load();
+          }}
+          onSessionExpired={onSessionExpired}
+        />
+      ) : null}
 
       {open ? (
         <StopSheet

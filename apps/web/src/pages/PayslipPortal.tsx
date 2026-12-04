@@ -35,6 +35,7 @@ import { ShiftPanel } from "@/components/payslip-portal/ShiftPanel";
 import { AttendancePanel } from "@/components/payslip-portal/AttendancePanel";
 import { MissionPanel } from "@/components/payslip-portal/MissionPanel";
 import { DeliveryPanel } from "@/components/payslip-portal/DeliveryPanel";
+import type { PayrollDeliveryTransferSource } from "@/lib/payslip-portal/delivery-transfer-api";
 import type { PayrollDeliverySource } from "@/lib/payslip-portal/delivery-api";
 import { LedgerMark } from "@/components/ui/loading";
 
@@ -90,9 +91,11 @@ export interface PayslipPortalProps {
   shifts?: PayrollShiftSource;
   /** Driver deliveries; hidden unless the employee is a driver. */
   deliveries?: PayrollDeliverySource;
+  /** Chuyển đơn giao hàng; only with deliveries. */
+  deliveryTransfers?: PayrollDeliveryTransferSource;
 }
 
-export default function PayslipPortal({ source, demo = false, attendance, missions, shifts, deliveries }: PayslipPortalProps) {
+export default function PayslipPortal({ source, demo = false, attendance, missions, shifts, deliveries, deliveryTransfers }: PayslipPortalProps) {
   const [checkInSignal, setCheckInSignal] = useState(0);
   const [step, setStep] = useState<Step>("loading");
   const [phone, setPhone] = useState("");
@@ -376,7 +379,7 @@ export default function PayslipPortal({ source, demo = false, attendance, missio
             />
           ) : null}
           {deliveries ? (
-            <DeliveryPanel source={deliveries} attendance={attendance} onSessionExpired={(message) => resetToLogin(message)} />
+            <DeliveryPanel source={deliveries} transfers={deliveryTransfers} attendance={attendance} onSessionExpired={(message) => resetToLogin(message)} />
           ) : null}
           {shifts ? <ShiftPanel source={shifts} onSessionExpired={(message) => resetToLogin(message)} /> : null}
           {missions ? (
