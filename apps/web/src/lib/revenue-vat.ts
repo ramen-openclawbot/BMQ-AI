@@ -132,3 +132,23 @@ export function lineVatPatch(edit: LineVatEdit): { vat_rate?: number | null; res
   const rate = normalizeVatRate(text);
   return rate === null ? null : { vat_rate: rate };
 }
+
+/** VAT rate assumed inside a VAT-inclusive posted amount when the line has none (Kingfoodmart POs are 8%). */
+export const INCLUDED_VAT_DEFAULT_RATE = 8;
+
+/**
+ * Display-only split of a line into revenue before VAT and VAT. A VAT-inclusive
+ * line (Kingfoodmart PO) is divided by (1 + rate): its own rate when set above 0,
+ * else 8%. Other lines keep gross_revenue. Stored ledger values are not changed;
+ * receivables keep using total_with_vat.
+ */
+export function displayNetRevenue(
+  line: VatLine & { raw_payload?: unknown },
+): { net: number; includedVat: number; includedRate: number | null } {
+  const gross = asNumber(line.gross_revenue);
+  if (!amountIncludesVat(line.raw_payload)) return { net: gross, includedVat: 0, includedRate: null };
+  const own = normalizeVatRate(line.vat_rate);
+  const rate = own !== null && own > 0 ? own : INCLUDED_VAT_DEFAULT_RATE;
+  const net = roundVatMoney(gross / (1 + rate / 100));
+  return { net, includedVat: roundVatMoney(gross - net), includedRate: rate };
+}

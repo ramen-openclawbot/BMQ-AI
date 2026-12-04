@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   amountIncludesVat,
   calculateVatAmount,
+  displayNetRevenue,
   lineVatPatch,
   effectiveVatRate,
   normalizeVatRate,
@@ -110,4 +111,12 @@ test("line VAT patch only changes what the user changed", () => {
   assert.deepEqual(lineVatPatch({ mode: "set", input: "" }), { vat_rate: null });
   assert.deepEqual(lineVatPatch({ mode: "set", input: "7,5" }), { vat_rate: 7.5 });
   assert.equal(lineVatPatch({ mode: "set", input: "101" }), null);
+});
+
+test("displayNetRevenue splits VAT out of VAT-inclusive Kingfoodmart lines only", () => {
+  const kf = { amount_includes_vat: true, vat_handling: "no_extra_multiplier" };
+  assert.deepEqual(displayNetRevenue({ gross_revenue: "41040.00", vat_rate: null, raw_payload: kf }), { net: 38000, includedVat: 3040, includedRate: 8 });
+  assert.deepEqual(displayNetRevenue({ gross_revenue: 1738800, raw_payload: kf }), { net: 1610000, includedVat: 128800, includedRate: 8 });
+  assert.equal(displayNetRevenue({ gross_revenue: 110000, vat_rate: 10, raw_payload: kf }).net, 100000);
+  assert.deepEqual(displayNetRevenue({ gross_revenue: 50000, vat_rate: 8, raw_payload: {} }), { net: 50000, includedVat: 0, includedRate: null });
 });

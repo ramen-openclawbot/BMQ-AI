@@ -269,7 +269,9 @@ try {
     const head = await page.locator("thead").last().innerText();
     assert.match(head, /Doanh thu \(chưa thuế\)/i); assert.match(head, /Công nợ phải thu \(gồm thuế\)/i);
     const bodyText = await page.locator("tbody").last().innerText();
-    assert.match(bodyText, /2\.484\.000/); assert.match(bodyText, /VAT 8%/); assert.match(bodyText, /đã gồm VAT/);
+    assert.match(bodyText, /2\.484\.000/); assert.match(bodyText, /VAT 8%/);
+    // Kingfoodmart 1.080.000 đã gồm VAT → hiện 1.000.000 chưa thuế, VAT 80.000; công nợ giữ 1.080.000.
+    assert.match(bodyText, /1\.000\.000[\s\S]*đã tách VAT 8%[\s\S]*1\.080\.000[\s\S]*gồm VAT 8%: 80\.000/);
     // 2.484.000 + 2.205.000 + 1.080.000
     const total = page.locator("[data-receivable-total]");
     assert.match(await total.innerText(), /5\.769\.000/);

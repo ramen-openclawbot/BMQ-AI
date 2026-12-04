@@ -14,7 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { LineVatFields } from "@/components/revenue/LineVatFields";
-import { amountIncludesVat, lineVatPatch, revenueLineVat, sumRevenueAndReceivable, type LineVatEdit } from "@/lib/revenue-vat";
+import { amountIncludesVat, displayNetRevenue, lineVatPatch, revenueLineVat, sumRevenueAndReceivable, type LineVatEdit } from "@/lib/revenue-vat";
 import { useToast } from "@/hooks/use-toast";
 import { LoadingState } from "@/components/ui/loading";
 import { fetchAllRevenueLines } from "@/lib/revenue-ledger";
@@ -470,7 +470,8 @@ export default function RevenueSourceDetail() {
   const stats = useMemo(() => ({
     rows: filtered.length,
     qty: filtered.reduce((s, r) => s + Number(r.quantity || 0), 0),
-    revenue: filtered.reduce((s, r) => s + Number(r.gross_revenue || 0), 0),
+    // Display only: VAT-inclusive lines (Kingfoodmart) are shown before VAT.
+    revenue: filtered.reduce((s, r) => s + displayNetRevenue(r).net, 0),
     // Same rule as the receivables page: only approved lines are collectable.
     receivable: sumRevenueAndReceivable(filtered.filter((r) => r.approval_status === "approved")),
     vatIncludedRows: filtered.filter((r) => amountIncludesVat(r.raw_payload)).length,
@@ -916,7 +917,7 @@ export default function RevenueSourceDetail() {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         <Card><CardContent className="p-4"><div className="text-sm text-muted-foreground">Rows</div><div className="mt-1 text-2xl font-bold">{stats.rows}</div></CardContent></Card>
         <Card><CardContent className="p-4"><div className="text-sm text-muted-foreground">{isQuantityFocus ? "Qty từ ledger" : "Qty"}</div><div className="mt-1 text-2xl font-bold">{numberFmt(stats.qty)}</div></CardContent></Card>
-        <Card><CardContent className="p-4"><div className="text-sm text-muted-foreground">Doanh thu (chưa thuế)</div><div className="mt-1 break-words text-2xl font-bold xl:text-xl 2xl:text-2xl">{vnd(stats.revenue)}</div>{stats.vatIncludedRows ? <div className="mt-1 text-xs text-muted-foreground">Có {stats.vatIncludedRows} dòng đã gồm VAT, chưa tách thuế</div> : null}</CardContent></Card>
+        <Card><CardContent className="p-4"><div className="text-sm text-muted-foreground">Doanh thu (chưa thuế)</div><div className="mt-1 break-words text-2xl font-bold xl:text-xl 2xl:text-2xl">{vnd(stats.revenue)}</div>{stats.vatIncludedRows ? <div className="mt-1 text-xs text-muted-foreground">Đã tách VAT khỏi {stats.vatIncludedRows} dòng giá đã gồm VAT</div> : null}</CardContent></Card>
         <Card data-receivable-total><CardContent className="p-4"><div className="text-sm text-muted-foreground">Công nợ phải thu (gồm thuế)</div><div className="mt-1 break-words text-2xl font-bold xl:text-xl 2xl:text-2xl">{vnd(stats.receivable.receivable)}</div><div className="mt-1 text-xs text-muted-foreground">VAT cộng thêm {vnd(stats.receivable.vatAmount)} · dòng đã duyệt</div></CardContent></Card>
         <Card><CardContent className="p-4"><div className="text-sm text-muted-foreground">Need review</div><div className="mt-1 text-2xl font-bold">{stats.review}</div></CardContent></Card>
       </div>
@@ -1012,6 +1013,7 @@ export default function RevenueSourceDetail() {
                     const raw = asRecord(row.raw_payload);
                     const amounts = revenueLineVat(row);
                     const vatIncluded = amountIncludesVat(row.raw_payload);
+                    const net = displayNetRevenue(row);
                     return (
                       <TableRow key={row.id}>
                         <TableCell className="whitespace-nowrap">{row.revenue_date}<div className="text-xs text-muted-foreground">#{row.source_row_number}</div></TableCell>
@@ -1022,12 +1024,12 @@ export default function RevenueSourceDetail() {
                         </TableCell>
                         <TableCell className="min-w-[220px]">{row.product_name || "—"}<div className="text-xs text-muted-foreground">{row.item_note || row.branch || ""}</div></TableCell>
                         <TableCell className="text-right">{numberFmt(Number(row.quantity || 0))}</TableCell>
-                        <TableCell className="whitespace-nowrap text-right font-semibold">{vnd(amounts.grossRevenue)}{vatIncluded ? <div className="text-xs font-normal text-muted-foreground">đã gồm VAT</div> : null}</TableCell>
+                        <TableCell className="whitespace-nowrap text-right font-semibold">{vnd(net.net)}{vatIncluded ? <div className="text-xs font-normal text-muted-foreground">đã tách VAT {numberFmt(net.includedRate ?? 0)}%</div> : null}</TableCell>
                         <TableCell className="whitespace-nowrap text-right font-semibold">
                           {row.approval_status === "approved" ? (
                             <>
                               {vnd(amounts.totalWithVat)}
-                              <div className="text-xs font-normal text-muted-foreground">{vatIncluded ? "đã gồm VAT" : amounts.vatRate === null ? "chưa cài VAT" : `VAT ${numberFmt(amounts.vatRate)}%: ${vnd(amounts.vatAmount)}`}</div>
+                              <div className="text-xs font-normal text-muted-foreground">{vatIncluded ? `gồm VAT ${numberFmt(net.includedRate ?? 0)}%: ${vnd(net.includedVat)}` : amounts.vatRate === null ? "chưa cài VAT" : `VAT ${numberFmt(amounts.vatRate)}%: ${vnd(amounts.vatAmount)}`}</div>
                             </>
                           ) : <span className="font-normal text-muted-foreground">—<div className="text-xs">chưa duyệt</div></span>}
                         </TableCell>
