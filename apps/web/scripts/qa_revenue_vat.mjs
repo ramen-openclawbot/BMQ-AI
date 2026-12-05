@@ -280,6 +280,16 @@ try {
     await page.screenshot({ path: `${EVIDENCE}/summary-${w}.png` });
     await page.locator("table").last().evaluate((t) => { t.scrollIntoView({ block: "center" }); for (let n = t.parentElement; n; n = n.parentElement) if (n.scrollWidth > n.clientWidth) n.scrollLeft = n.scrollWidth; });
     await page.screenshot({ path: `${EVIDENCE}/table-${w}.png` });
+    {
+      const c = await open({ role: "owner", data: "populated" }, `/finance-control/revenue/sources?period=${day.slice(0, 7)}&scope=controlled_ledger&channel=${encodeURIComponent("B2B BMQ")}`, viewport);
+      const panel = c.page.locator("[data-revenue-channel-breakdown]");
+      await panel.waitFor();
+      assert.ok((await panel.locator("li").count()) >= 2, "channel breakdown lists days and products " + w);
+      assert.ok((await overflow(c.page)) <= 0, "channel breakdown overflow " + w);
+      await panel.scrollIntoViewIfNeeded();
+      await c.page.screenshot({ path: `${EVIDENCE}/channel-${w}.png` });
+      await c.context.close();
+    }
     if (viewport.width < 768) {
       const list = page.locator("[data-revenue-mobile-list]");
       assert.equal(await list.locator("li").count(), 3, "mobile list shows every row " + w);

@@ -1374,7 +1374,7 @@ export default function RevenueManagementDashboard() {
                     type="button"
                     className="d3-rv-ch"
                     style={{ ["--c" as string]: getChannelColor(row.key, index), ["--w" as string]: `${Math.max(pct, 2)}%` }}
-                    onClick={() => openSources({ channel: row.key })}
+                    onClick={() => openSources({ scope: "controlled_ledger", channel: row.key })}
                     aria-label={`${row.label}: Chi tiết`}
                   >
                     <span className="d3-rv-ch-name">

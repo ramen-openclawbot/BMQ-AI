@@ -489,6 +489,24 @@ export default function RevenueSourceDetail() {
     });
   }, [customerKey, historicalParents, lines, q]);
 
+  // Channel view: one row per day and per product of the filtered lines (display only).
+  const breakdown = useMemo(() => {
+    const days = new Map<string, { qty: number; revenue: number; rows: number }>();
+    const products = new Map<string, { qty: number; revenue: number }>();
+    for (const r of filtered) {
+      const net = displayNetRevenue(r).net;
+      const qty = Number(r.quantity || 0);
+      const d = days.get(r.revenue_date) || { qty: 0, revenue: 0, rows: 0 };
+      d.qty += qty; d.revenue += net; d.rows += 1; days.set(r.revenue_date, d);
+      const name = String(r.product_name || "Khác").trim() || "Khác";
+      const p = products.get(name) || { qty: 0, revenue: 0 };
+      p.qty += qty; p.revenue += net; products.set(name, p);
+    }
+    const dayRows = Array.from(days, ([date, v]) => ({ date, ...v })).sort((a, b) => b.date.localeCompare(a.date));
+    const productRows = Array.from(products, ([name, v]) => ({ name, ...v })).sort((a, b) => b.revenue - a.revenue);
+    return { dayRows, productRows, maxDay: Math.max(1, ...dayRows.map((r) => r.revenue)), maxProduct: Math.max(1, ...productRows.map((r) => r.revenue)) };
+  }, [filtered]);
+
   const stats = useMemo(() => ({
     rows: filtered.length,
     qty: filtered.reduce((s, r) => s + Number(r.quantity || 0), 0),
@@ -996,6 +1014,62 @@ export default function RevenueSourceDetail() {
         </button>
       </section>
       {error ? <Card className="border-destructive/40 bg-destructive/5"><CardContent className="p-4 text-sm text-destructive">Không đọc được revenue ledger.</CardContent></Card> : null}
+
+      {channel && !isLoading && filtered.length > 0 ? (
+        <section className="grid gap-4 lg:grid-cols-2" aria-label={`Tổng hợp kênh ${channel}`} data-revenue-channel-breakdown>
+          <div className="rounded-2xl border bg-card">
+            <div className="flex items-baseline justify-between gap-3 border-b px-4 py-3 sm:px-5">
+              <h2 className="text-base font-semibold">Theo ngày · {channel}</h2>
+              <span className="text-xs text-muted-foreground">{breakdown.dayRows.length} ngày</span>
+            </div>
+            <ul className="max-h-[420px] divide-y overflow-auto">
+              {breakdown.dayRows.map((d) => (
+                <li key={d.date}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = new URLSearchParams(params);
+                      next.delete("revenue_date");
+                      next.set("date_from", d.date);
+                      next.set("date_to", d.date);
+                      setParams(next);
+                    }}
+                    className={cn("grid w-full grid-cols-[64px_1fr_auto] items-center gap-3 px-4 py-2.5 text-left text-sm transition-colors hover:bg-muted/50 sm:px-5", dateFrom === d.date && dateTo === d.date && "bg-muted")}
+                    title="Chỉ xem ngày này"
+                  >
+                    <span className="font-medium tabular-nums">{shortDate(d.date)}</span>
+                    <span className="min-w-0">
+                      <span className="block h-1.5 rounded-full bg-muted"><span className="block h-1.5 rounded-full bg-primary/70" style={{ width: `${Math.max(2, (d.revenue / breakdown.maxDay) * 100)}%` }} /></span>
+                      <span className="mt-1 block text-xs text-muted-foreground tabular-nums">SL {numberFmt(d.qty)} · {d.rows} dòng</span>
+                    </span>
+                    <span className="text-right font-semibold tabular-nums">{vnd(d.revenue)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="rounded-2xl border bg-card">
+            <div className="flex items-baseline justify-between gap-3 border-b px-4 py-3 sm:px-5">
+              <h2 className="text-base font-semibold">Theo sản phẩm</h2>
+              <span className="text-xs text-muted-foreground">{dateFrom && dateFrom === dateTo ? `Ngày ${shortDate(dateFrom)}` : "Cả khoảng đang lọc"}</span>
+            </div>
+            <ul className="max-h-[420px] divide-y overflow-auto">
+              {breakdown.productRows.map((p) => (
+                <li key={p.name} className="grid grid-cols-[1fr_auto] items-center gap-3 px-4 py-2.5 text-sm sm:px-5">
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium" title={p.name}>{p.name}</span>
+                    <span className="mt-1 block h-1.5 rounded-full bg-muted"><span className="block h-1.5 rounded-full bg-emerald-500/70" style={{ width: `${Math.max(2, (p.revenue / breakdown.maxProduct) * 100)}%` }} /></span>
+                  </span>
+                  <span className="text-right tabular-nums">
+                    <span className="block font-semibold">{vnd(p.revenue)}</span>
+                    <span className="block text-xs text-muted-foreground">SL {numberFmt(p.qty)}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      ) : null}
 
       <section className="rounded-2xl border bg-card" aria-labelledby="ledger-lines-title" data-revenue-ledger>
         <div className="space-y-4 border-b p-4 sm:p-5">
