@@ -291,6 +291,11 @@ try {
       await c.context.close();
     }
     if (viewport.width < 768) {
+      assert.equal(await page.locator("#ledger-filter-grid").isVisible(), false, "mobile filters collapsed " + w);
+      await page.locator("[data-revenue-filter-toggle]").click();
+      assert.equal(await page.locator("#ledger-filter-grid").isVisible(), true, "mobile filters open " + w);
+      await page.locator("[data-revenue-filter-toggle]").click();
+      await page.locator("[data-revenue-sort]").selectOption("revenue");
       const list = page.locator("[data-revenue-mobile-list]");
       assert.equal(await list.locator("li").count(), 3, "mobile list shows every row " + w);
       await list.scrollIntoViewIfNeeded();

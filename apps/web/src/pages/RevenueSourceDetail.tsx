@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Database, FileSpreadsheet, Loader2, PencilLine, Plus, Search } from "lucide-react";
+import { ArrowLeft, ChevronDown, Database, FileSpreadsheet, Loader2, PencilLine, Plus, Search, SlidersHorizontal } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -433,6 +433,9 @@ export default function RevenueSourceDetail() {
   const [sheetExportResult, setSheetExportResult] = useState<DailyRevenueSheetExportResponse | null>(null);
   const [sheetExportMessage, setSheetExportMessage] = useState<string | null>(null);
   const [ledgerRowsPage, setLedgerRowsPage] = useState(1);
+  const [ledgerSort, setLedgerSort] = useState<"date" | "revenue" | "name">("date");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [breakdownBy, setBreakdownBy] = useState<"customer" | "product">("customer");
 
   const { data: lines = [], isLoading, error, refetch } = useQuery<RevenueLine[]>({
     queryKey: ["revenue-source-detail", period, channel, customerKey, review, scope, focus, sourceDocumentId, revenueDate, dateFrom, dateTo],
@@ -493,6 +496,7 @@ export default function RevenueSourceDetail() {
   const breakdown = useMemo(() => {
     const days = new Map<string, { qty: number; revenue: number; rows: number }>();
     const products = new Map<string, { qty: number; revenue: number }>();
+    const customers = new Map<string, { qty: number; revenue: number }>();
     for (const r of filtered) {
       const net = displayNetRevenue(r).net;
       const qty = Number(r.quantity || 0);
@@ -501,11 +505,22 @@ export default function RevenueSourceDetail() {
       const name = String(r.product_name || "Khác").trim() || "Khác";
       const p = products.get(name) || { qty: 0, revenue: 0 };
       p.qty += qty; p.revenue += net; products.set(name, p);
+      const cname = String(asRecord(r.raw_payload).parent_customer_name || r.customer_name || "Khác").trim() || "Khác";
+      const c = customers.get(cname) || { qty: 0, revenue: 0 };
+      c.qty += qty; c.revenue += net; customers.set(cname, c);
     }
     const dayRows = Array.from(days, ([date, v]) => ({ date, ...v })).sort((a, b) => b.date.localeCompare(a.date));
     const productRows = Array.from(products, ([name, v]) => ({ name, ...v })).sort((a, b) => b.revenue - a.revenue);
-    return { dayRows, productRows, maxDay: Math.max(1, ...dayRows.map((r) => r.revenue)), maxProduct: Math.max(1, ...productRows.map((r) => r.revenue)) };
-  }, [filtered]);
+    const customerRows = Array.from(customers, ([name, v]) => ({ name, ...v }));
+    if (ledgerSort === "name") customerRows.sort((a, b) => a.name.localeCompare(b.name, "vi"));
+    else customerRows.sort((a, b) => b.revenue - a.revenue);
+    return {
+      dayRows, productRows, customerRows,
+      maxDay: Math.max(1, ...dayRows.map((r) => r.revenue)),
+      maxProduct: Math.max(1, ...productRows.map((r) => r.revenue)),
+      maxCustomer: Math.max(1, ...customerRows.map((r) => r.revenue)),
+    };
+  }, [filtered, ledgerSort]);
 
   const stats = useMemo(() => ({
     rows: filtered.length,
@@ -520,7 +535,15 @@ export default function RevenueSourceDetail() {
   }), [filtered]);
   const ledgerRowsTotalPages = Math.max(1, Math.ceil(filtered.length / REVENUE_ROWS_PAGE_SIZE));
   const ledgerRowsPageSafe = Math.min(ledgerRowsPage, ledgerRowsTotalPages);
-  const paginatedLedgerRows = filtered.slice(
+  const sortedLedgerRows = useMemo(() => {
+    if (ledgerSort === "date") return filtered;
+    const nameOf = (r: RevenueLine) => String(asRecord(r.raw_payload).parent_customer_name || r.customer_name || "");
+    const rows = [...filtered];
+    if (ledgerSort === "revenue") rows.sort((a, b) => displayNetRevenue(b).net - displayNetRevenue(a).net);
+    else rows.sort((a, b) => nameOf(a).localeCompare(nameOf(b), "vi") || displayNetRevenue(b).net - displayNetRevenue(a).net);
+    return rows;
+  }, [filtered, ledgerSort]);
+  const paginatedLedgerRows = sortedLedgerRows.slice(
     (ledgerRowsPageSafe - 1) * REVENUE_ROWS_PAGE_SIZE,
     ledgerRowsPageSafe * REVENUE_ROWS_PAGE_SIZE
   );
@@ -1050,15 +1073,23 @@ export default function RevenueSourceDetail() {
           </div>
           <div className="rounded-2xl border bg-card">
             <div className="flex items-baseline justify-between gap-3 border-b px-4 py-3 sm:px-5">
-              <h2 className="text-base font-semibold">Theo sản phẩm</h2>
-              <span className="text-xs text-muted-foreground">{dateFrom && dateFrom === dateTo ? `Ngày ${shortDate(dateFrom)}` : "Cả khoảng đang lọc"}</span>
+              <div className="flex gap-1 rounded-full bg-muted p-0.5" role="tablist" aria-label="Nhóm theo">
+                {([["customer", "Theo khách"], ["product", "Theo sản phẩm"]] as const).map(([key, label]) => (
+                  <button key={key} type="button" role="tab" aria-selected={breakdownBy === key} onClick={() => setBreakdownBy(key)}
+                    className={cn("whitespace-nowrap rounded-full px-3 py-1 text-sm font-medium", breakdownBy === key ? "bg-card shadow-sm" : "text-muted-foreground")}
+                    data-revenue-breakdown-tab={key}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span className="hidden text-xs text-muted-foreground sm:inline">{dateFrom && dateFrom === dateTo ? `Ngày ${shortDate(dateFrom)}` : "Cả khoảng đang lọc"}</span>
             </div>
             <ul className="max-h-[420px] divide-y overflow-auto">
-              {breakdown.productRows.map((p) => (
+              {(breakdownBy === "customer" ? breakdown.customerRows : breakdown.productRows).map((p) => (
                 <li key={p.name} className="grid grid-cols-[1fr_auto] items-center gap-3 px-4 py-2.5 text-sm sm:px-5">
                   <span className="min-w-0">
                     <span className="block truncate font-medium" title={p.name}>{p.name}</span>
-                    <span className="mt-1 block h-1.5 rounded-full bg-muted"><span className="block h-1.5 rounded-full bg-emerald-500/70" style={{ width: `${Math.max(2, (p.revenue / breakdown.maxProduct) * 100)}%` }} /></span>
+                    <span className="mt-1 block h-1.5 rounded-full bg-muted"><span className="block h-1.5 rounded-full bg-emerald-500/70" style={{ width: `${Math.max(2, (p.revenue / (breakdownBy === "customer" ? breakdown.maxCustomer : breakdown.maxProduct)) * 100)}%` }} /></span>
                   </span>
                   <span className="text-right tabular-nums">
                     <span className="block font-semibold">{vnd(p.revenue)}</span>
@@ -1080,7 +1111,7 @@ export default function RevenueSourceDetail() {
             </p>
           </div>
           <p className="sr-only">{sourceLinesDescription}</p>
-          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chọn nhanh khoảng ngày">
+          <div className="-mx-1 flex items-center gap-1.5 overflow-x-auto px-1" role="group" aria-label="Chọn nhanh khoảng ngày">
             {([
               ["today", "Hôm nay"],
               ["yesterday", "Hôm qua"],
@@ -1091,16 +1122,55 @@ export default function RevenueSourceDetail() {
                 type="button"
                 size="sm"
                 variant={activeQuickRange === key ? "default" : "outline"}
-                className="h-8 rounded-full px-3.5 text-xs"
+                className="h-8 shrink-0 rounded-full px-3.5 text-xs"
                 onClick={() => applyQuickRange(key)}
                 aria-pressed={activeQuickRange === key}
               >
                 {label}
               </Button>
             ))}
-            <Button type="button" size="sm" variant="ghost" className="h-8 px-3 text-xs text-muted-foreground" onClick={clearLedgerFilters}>Xóa lọc</Button>
+            <Button type="button" size="sm" variant="ghost" className="h-8 shrink-0 px-3 text-xs text-muted-foreground" onClick={clearLedgerFilters}>Xóa lọc</Button>
           </div>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[repeat(4,minmax(0,1fr))_minmax(0,2fr)]">
+          <div className="flex gap-2">
+            <div className="relative min-w-0 flex-1">
+              <Label htmlFor="ledger-search-filter" className="sr-only">Tìm kiếm</Label>
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input id="ledger-search-filter" value={q} onChange={(e) => setQ(e.target.value)} placeholder={searchPlaceholder} className="pl-9" />
+            </div>
+            <Label htmlFor="ledger-sort" className="sr-only">Sắp xếp</Label>
+            <select
+              id="ledger-sort"
+              value={ledgerSort}
+              onChange={(e) => { setLedgerSort(e.target.value as "date" | "revenue" | "name"); setLedgerRowsPage(1); }}
+              className="h-10 w-[104px] shrink-0 rounded-md border border-input bg-background px-2 text-sm sm:w-[170px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              title="Sắp xếp các dòng"
+              data-revenue-sort
+            >
+              <option value="date">Ngày</option>
+              <option value="revenue">Doanh số ↓</option>
+              <option value="name">Tên A→Z</option>
+            </select>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-10 shrink-0 px-3 md:hidden"
+              onClick={() => setFiltersOpen((v) => !v)}
+              aria-expanded={filtersOpen}
+              aria-controls="ledger-filter-grid"
+              data-revenue-filter-toggle
+            >
+              <SlidersHorizontal className="h-4 w-4" /><span className="sr-only">Bộ lọc</span>
+              <ChevronDown className={cn("ml-0.5 h-3.5 w-3.5 transition-transform", filtersOpen && "rotate-180")} />
+            </Button>
+          </div>
+          {!filtersOpen ? (
+            <p className="text-xs text-muted-foreground md:hidden">
+              Tháng {period.slice(5, 7)}/{period.slice(0, 4)}
+              {dateFromInput || dateToInput ? ` · ${dateFromInput ? shortDate(dateFromInput) : "…"} → ${dateToInput ? shortDate(dateToInput) : "…"}` : ""}
+              {` · ${channel || "Tất cả kênh"}`}
+            </p>
+          ) : null}
+          <div id="ledger-filter-grid" className={cn("grid-cols-2 gap-3 md:grid md:grid-cols-4", filtersOpen ? "grid" : "hidden")}>
             <div className="space-y-1">
               <Label htmlFor="ledger-period-filter" className="text-xs text-muted-foreground">Tháng</Label>
               <Input
@@ -1145,13 +1215,6 @@ export default function RevenueSourceDetail() {
                   <option key={option} value={option}>{option}</option>
                 ))}
               </select>
-            </div>
-            <div className="space-y-1 sm:col-span-2 lg:col-span-1">
-              <Label htmlFor="ledger-search-filter" className="text-xs text-muted-foreground">Tìm kiếm</Label>
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <Input id="ledger-search-filter" value={q} onChange={(e) => setQ(e.target.value)} placeholder={searchPlaceholder} className="pl-9" />
-              </div>
             </div>
           </div>
         </div>
@@ -1247,9 +1310,9 @@ export default function RevenueSourceDetail() {
                   <li key={row.id} className="space-y-2 px-4 py-3">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="font-medium leading-snug">{row.product_name || "—"}</div>
+                        <div className="font-semibold leading-snug">{String(raw.parent_customer_name || row.customer_name)}</div>
                         <div className="mt-0.5 text-xs text-muted-foreground">
-                          {String(raw.parent_customer_name || row.customer_name)} · {shortDate(row.revenue_date)} · SL {numberFmt(Number(row.quantity || 0))}
+                          {row.product_name || "—"} · {shortDate(row.revenue_date)} · SL {numberFmt(Number(row.quantity || 0))}
                         </div>
                       </div>
                       <Button
