@@ -144,7 +144,12 @@ export function DeliveryPanel({ source, attendance, onSessionExpired, transfers 
         <div className="grid grid-cols-3 gap-2">
           <Stat label="Điểm đã giao" value={`${data.completedPoints}/${data.totalPoints}`} />
           <Stat label="Bánh đã giao" value={number.format(data.deliveredQuantity)} hint={`/${number.format(totalQuantity)}`} />
-          <Stat label="Công hôm nay" value={number.format(data.deliveryUnits)} />
+          {/* Fixed-salary drivers (no base units, no stop units) are paid monthly, not per delivery. */}
+          {data.baseUnitsPerDay === 0 && data.deliveryUnits === 0 ? (
+            <Stat label="Lương tháng" value="Cố định" />
+          ) : (
+            <Stat label="Công hôm nay" value={number.format(data.deliveryUnits)} />
+          )}
         </div>
         <div className="mt-4 h-2 overflow-hidden rounded-full bg-[#f3e3e9]" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} aria-label="Tiến độ giao hàng">
           <div className="h-full rounded-full transition-[width] duration-500" style={{ ...BRAND_GRADIENT, width: `${percent}%` }} />
