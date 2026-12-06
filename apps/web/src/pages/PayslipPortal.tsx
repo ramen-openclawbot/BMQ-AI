@@ -35,6 +35,8 @@ import { ShiftPanel } from "@/components/payslip-portal/ShiftPanel";
 import { AttendancePanel } from "@/components/payslip-portal/AttendancePanel";
 import { MissionPanel } from "@/components/payslip-portal/MissionPanel";
 import { DeliveryPanel } from "@/components/payslip-portal/DeliveryPanel";
+import { SalaryToDateCard } from "@/components/payslip-portal/SalaryToDateCard";
+import type { PayrollSalarySource } from "@/lib/payslip-portal/salary-api";
 import type { PayrollDeliveryTransferSource } from "@/lib/payslip-portal/delivery-transfer-api";
 import type { PayrollDeliverySource } from "@/lib/payslip-portal/delivery-api";
 import { LedgerMark } from "@/components/ui/loading";
@@ -93,9 +95,11 @@ export interface PayslipPortalProps {
   deliveries?: PayrollDeliverySource;
   /** Chuyển đơn giao hàng; only with deliveries. */
   deliveryTransfers?: PayrollDeliveryTransferSource;
+  /** Lương tạm tính đến hôm nay; hidden when absent. */
+  salary?: PayrollSalarySource;
 }
 
-export default function PayslipPortal({ source, demo = false, attendance, missions, shifts, deliveries, deliveryTransfers }: PayslipPortalProps) {
+export default function PayslipPortal({ source, demo = false, attendance, missions, shifts, deliveries, deliveryTransfers, salary }: PayslipPortalProps) {
   const [checkInSignal, setCheckInSignal] = useState(0);
   const [step, setStep] = useState<Step>("loading");
   const [phone, setPhone] = useState("");
@@ -377,6 +381,9 @@ export default function PayslipPortal({ source, demo = false, attendance, missio
                 if (kind === "in") setCheckInSignal((n) => n + 1);
               }}
             />
+          ) : null}
+          {salary ? (
+            <SalaryToDateCard source={salary} refreshSignal={checkInSignal} hidden={hidden} onSessionExpired={(message) => resetToLogin(message)} />
           ) : null}
           {deliveries ? (
             <DeliveryPanel source={deliveries} transfers={deliveryTransfers} attendance={attendance} onSessionExpired={(message) => resetToLogin(message)} />
