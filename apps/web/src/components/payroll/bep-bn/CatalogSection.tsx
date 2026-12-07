@@ -29,7 +29,7 @@ import type { BepBnDataSource, BepBnEmployeeContact, BepBnPeriodData } from "./t
 import { formatAdjustmentValue } from "./format";
 import { MissionGiftBar, MissionGiftButton, useMissionGifts } from "./MissionGift";
 
-const GROUPS: PayrollGroup[] = ["Văn phòng", "Bếp bánh", "Kho BN", "Giao hàng"];
+const GROUPS: PayrollGroup[] = ["Văn phòng", "Bếp bánh", "Bếp Tân Tạo", "Kho BN", "Giao hàng"];
 
 function typeLabel(type: EmploymentType): string {
   return type === "part_time" ? "Part-time" : type === "delivery" ? "Giao hàng" : "Chính thức";
@@ -284,6 +284,12 @@ const GROUP_META: Record<PayrollGroup, { icon: LucideIcon; tile: string; bar: st
     tile: "bg-orange-100 text-orange-700 dark:bg-orange-500/15 dark:text-orange-300",
     bar: "bg-orange-500",
     avatar: "bg-orange-100 text-orange-800 dark:bg-orange-500/15 dark:text-orange-200",
+  },
+  "Bếp Tân Tạo": {
+    icon: ChefHat,
+    tile: "bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300",
+    bar: "bg-rose-500",
+    avatar: "bg-rose-100 text-rose-800 dark:bg-rose-500/15 dark:text-rose-200",
   },
   "Kho BN": {
     icon: Warehouse,

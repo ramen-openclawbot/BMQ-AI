@@ -40,7 +40,7 @@ export interface CatalogSyncResult {
   maybeLeft: CatalogSuggestion[];
 }
 
-const PAYROLL_GROUPS: readonly string[] = ["Văn phòng", "Bếp bánh", "Kho BN", "Giao hàng"];
+const PAYROLL_GROUPS: readonly string[] = ["Văn phòng", "Bếp bánh", "Bếp Tân Tạo", "Kho BN", "Giao hàng"];
 
 function normalizeGroup(department: string | null | undefined): PayrollGroup | null {
   if (typeof department !== "string") return null;

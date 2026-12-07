@@ -15,6 +15,7 @@ const WEEKDAYS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
 /** Groups a shift manager may own; the server decides which ones are allowed. */
 const GROUPS: { name: string; label: string }[] = [
   { name: "Bếp bánh", label: "Bếp bánh" },
+  { name: "Bếp Tân Tạo", label: "Bếp Tân Tạo" },
   { name: "Kho BN", label: "Đóng gói (Kho Q7)" },
 ];
 const HOUR_TONES: Record<number, string> = {

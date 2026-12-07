@@ -6,8 +6,9 @@ import { computePayroll } from "./engine.ts";
 import { buildPayrollExportRows, buildPayrollWorkbook, payrollExportFileName, PAYROLL_EXPORT_HEADER } from "./export.ts";
 import { buildPayrollNotes } from "./notes.ts";
 import { T09_FIXTURE } from "./payroll-bn-t09.fixture.ts";
+import { resolveRulesConfig } from "./rules-config.ts";
 import type { IssueReview } from "./issue-review.ts";
-import type { AdjustmentField } from "./types.ts";
+import type { AdjustmentField, PayrollEmployee, PayrollPeriod } from "./types.ts";
 
 const ADJUSTMENT_LABELS: Record<AdjustmentField, string> = {
   work_days: "NC thực tế",
@@ -134,4 +135,39 @@ test("withChangeColumn inserts ± % before Ghi chú for employees, groups and th
   assert.equal(noPrevious.find((row) => row[0] === "Mã NV")![16], "± % so kỳ trước");
   assert.equal(noPrevious.at(-1)![16], "—");
   assert.deepEqual([formatChange(12.34), formatChange(-4), formatChange(0), formatChange(null)], ["+12,3%", "−4,0%", "0,0%", "—"]);
+});
+
+test("export keeps the group order and places Bếp Tân Tạo right after Bếp bánh", () => {
+  const period: PayrollPeriod = {
+    code: "T12.2026",
+    name: "Kỳ lương tháng 12/2026",
+    dateFrom: "2026-12-01",
+    dateTo: "2026-12-31",
+    standardDaysByGroup: { "Bếp bánh": 26, "Bếp Tân Tạo": 26, "Kho BN": 26 },
+    defaultStandardDays: 26,
+    holidays: [],
+    rules: resolveRulesConfig(),
+    status: "draft",
+  };
+  const employees: PayrollEmployee[] = [
+    { code: "B1", name: "Bếp bánh", group: "Bếp bánh", employmentType: "official", monthlySalary: 7_800_000 },
+    { code: "T1", name: "Bếp Tân Tạo", group: "Bếp Tân Tạo", employmentType: "official", monthlySalary: 7_800_000 },
+    { code: "K1", name: "Kho BN", group: "Kho BN", employmentType: "official", monthlySalary: 7_800_000 },
+  ];
+  const measures = Object.fromEntries(
+    employees.map((employee) => [employee.code, { actualWorkDays: { value: 26, source: "manual" as const } }]),
+  );
+  const result = computePayroll({ period, employees, measures });
+  const rows = buildPayrollExportRows(period, result, new Map());
+  const header = rows.findIndex((row) => row[0] === PAYROLL_EXPORT_HEADER[0]);
+  const body = rows.slice(header + 1);
+
+  assert.deepEqual(
+    body.filter((row) => String(row[1]).startsWith("Nhóm ")).map((row) => row[1]),
+    ["Nhóm Bếp bánh", "Nhóm Bếp Tân Tạo", "Nhóm Kho BN"],
+  );
+  assert.deepEqual(
+    body.filter((row) => ["B1", "T1", "K1"].includes(String(row[0]))).map((row) => row[0]),
+    ["B1", "T1", "K1"],
+  );
 });

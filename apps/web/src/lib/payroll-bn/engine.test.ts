@@ -686,6 +686,27 @@ test("standard days per group drive R1 (Văn phòng 22 vs Bếp/Kho 27)", () => 
   assert.deepEqual(kitchen.dayPay, rational(13_200_000));
 });
 
+test("Bếp Tân Tạo uses its 26-day standard and falls back to default_standard_days otherwise", () => {
+  const salary = 13_000_000;
+  const bepTanTao = run({
+    employee: { group: "Bếp Tân Tạo", monthlySalary: salary },
+    period: { standardDaysByGroup: { "Bếp Tân Tạo": 26 } },
+    rows: [],
+    measures: { E1: { actualWorkDays: { value: 26, source: "manual" } } },
+  });
+  assert.deepEqual(bepTanTao.standardDays, rational(26));
+  assert.deepEqual(bepTanTao.dayPay, rational(salary));
+
+  const fallback = run({
+    employee: { group: "Bếp Tân Tạo", monthlySalary: salary },
+    period: { standardDaysByGroup: {}, defaultStandardDays: 25 },
+    rows: [],
+    measures: { E1: { actualWorkDays: { value: 25, source: "manual" } } },
+  });
+  assert.deepEqual(fallback.standardDays, rational(25));
+  assert.deepEqual(fallback.dayPay, rational(salary));
+});
+
 test("the rational from a number avoids floating point drift for half days", () => {
   assert.deepEqual(rationalFromNumber(24.5), rational(49, 2));
   assert.deepEqual(rationalFromNumber(138.33), rational(13833, 100));

@@ -76,6 +76,16 @@ test("falls back to Bếp bánh and flags a missing group when the department is
   assert.deepEqual(add[0].missing, ["group", "salary"]);
 });
 
+test("recognises Bếp Tân Tạo from the attendance department instead of falling back", () => {
+  const rows = [row({ employeeCode: "00040", date: "2026-12-01", department: "Bếp Tân Tạo" })];
+  const { add } = suggestCatalogSync({ period, rows, employees: [], previousEmployees: [] });
+
+  assert.equal(add.length, 1);
+  assert.equal(add[0].employee.group, "Bếp Tân Tạo");
+  assert.equal(add[0].employee.employmentType, "official");
+  assert.deepEqual(add[0].missing, ["salary"]);
+});
+
 test("reuses the previous period row (dropping end date) when the code was known", () => {
   const previous: PayrollEmployee = {
     code: "00020",

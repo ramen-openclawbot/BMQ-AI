@@ -8,7 +8,7 @@ import { addRational, mulRational, rational, roundHalfUpToStep, type Rational } 
 import type { PayrollComparison } from "./compare.ts";
 import type { PayrollGroup, PayrollLine, PayrollPeriod, PayrollResult } from "./types.ts";
 
-const GROUP_ORDER: PayrollGroup[] = ["Văn phòng", "Bếp bánh", "Kho BN", "Giao hàng"];
+const GROUP_ORDER: PayrollGroup[] = ["Văn phòng", "Bếp bánh", "Bếp Tân Tạo", "Kho BN", "Giao hàng"];
 
 export const PAYROLL_EXPORT_HEADER = [
   "Mã NV",

@@ -206,7 +206,13 @@ export interface PayrollBnPeriodInput {
 // Small value normalisers
 // ---------------------------------------------------------------------------
 
-const PAYROLL_GROUPS: readonly PayrollGroup[] = ["Văn phòng", "Bếp bánh", "Kho BN", "Giao hàng"];
+const PAYROLL_GROUPS: readonly PayrollGroup[] = [
+  "Văn phòng",
+  "Bếp bánh",
+  "Bếp Tân Tạo",
+  "Kho BN",
+  "Giao hàng",
+];
 
 const ADJUSTMENT_FIELDS: readonly AdjustmentField[] = [
   "work_days",
@@ -251,7 +257,7 @@ export function normalizePeriodStatus(value: unknown): PayrollPeriodStatus {
   return value === "locked" ? "locked" : "draft";
 }
 
-/** The DB check constraint limits group_name to three values; fall back defensively. */
+/** The DB check constraint limits group_name to the payroll groups; fall back defensively. */
 export function normalizeGroup(value: unknown): PayrollGroup {
   return typeof value === "string" && (PAYROLL_GROUPS as readonly string[]).includes(value)
     ? (value as PayrollGroup)

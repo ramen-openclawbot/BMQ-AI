@@ -10,7 +10,7 @@ import { rationalToNumber } from "./money.ts";
 import type { PayrollComputationInput } from "./engine.ts";
 import type { PayrollEmployee, PayrollGroup, PayrollPeriod } from "./types.ts";
 
-export const CATALOG_GROUPS: PayrollGroup[] = ["Văn phòng", "Bếp bánh", "Kho BN", "Giao hàng"];
+export const CATALOG_GROUPS: PayrollGroup[] = ["Văn phòng", "Bếp bánh", "Bếp Tân Tạo", "Kho BN", "Giao hàng"];
 
 export type CatalogEmployeeState = "active" | "upcoming" | "left";
 

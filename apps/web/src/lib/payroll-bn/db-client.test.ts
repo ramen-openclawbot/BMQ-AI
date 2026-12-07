@@ -588,7 +588,7 @@ test("createPeriod returns the new id and sends the insert row", async () => {
     name: "Tháng 10/2026",
     dateFrom: "2026-10-01",
     dateTo: "2026-10-31",
-    standardDaysByGroup: { "Văn phòng": 22, "Bếp bánh": 27, "Kho BN": 27, "Giao hàng": 26 },
+    standardDaysByGroup: { "Văn phòng": 22, "Bếp bánh": 27, "Bếp Tân Tạo": 26, "Kho BN": 27, "Giao hàng": 26 },
     holidays: ["2026-10-01"],
   });
 
@@ -598,7 +598,7 @@ test("createPeriod returns the new id and sends the insert row", async () => {
     period_name: "Tháng 10/2026",
     date_from: "2026-10-01",
     date_to: "2026-10-31",
-    standard_days_by_group: { "Văn phòng": 22, "Bếp bánh": 27, "Kho BN": 27, "Giao hàng": 26 },
+    standard_days_by_group: { "Văn phòng": 22, "Bếp bánh": 27, "Bếp Tân Tạo": 26, "Kho BN": 27, "Giao hàng": 26 },
     holidays: ["2026-10-01"],
   });
 });
@@ -928,7 +928,7 @@ test("ensurePeriodForRows creates the period with the derived code and standard 
     period_name: "Kỳ lương tháng 09/2026 — Bếp BN",
     date_from: "2026-09-01",
     date_to: "2026-09-30",
-    standard_days_by_group: { "Văn phòng": 22, "Bếp bánh": 26, "Kho BN": 26, "Giao hàng": 26 },
+    standard_days_by_group: { "Văn phòng": 22, "Bếp bánh": 26, "Bếp Tân Tạo": 26, "Kho BN": 26, "Giao hàng": 26 },
     holidays: [],
   });
 });

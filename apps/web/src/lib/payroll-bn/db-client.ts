@@ -991,7 +991,7 @@ export async function ensurePeriodForRows(
     name: `Kỳ lương tháng ${monthText}/${yearText} — Bếp BN`,
     dateFrom,
     dateTo,
-    standardDaysByGroup: { "Văn phòng": 22, "Bếp bánh": 26, "Kho BN": 26, "Giao hàng": 26 },
+    standardDaysByGroup: { "Văn phòng": 22, "Bếp bánh": 26, "Bếp Tân Tạo": 26, "Kho BN": 26, "Giao hàng": 26 },
     holidays: [],
   });
 }
