@@ -138,6 +138,24 @@ export function GpsAttendanceAdmin({ employees }: GpsAttendanceAdminProps) {
     (list?.gates ?? []).forEach((gate) => map.set(gate.employee_code, gate.enabled));
     return map;
   }, [list?.gates]);
+  const gateSites = useMemo(() => {
+    const map = new Map<string, string | null>();
+    (list?.gates ?? []).forEach((gate) => map.set(gate.employee_code, gate.geofence_location_id));
+    return map;
+  }, [list?.gates]);
+  // Sites a person can be bound to: every active site that has coordinates.
+  const siteOptions = useMemo(
+    () => (list?.sites ?? []).filter((item) => item.configured !== false && item.latitude != null && item.longitude != null),
+    [list?.sites],
+  );
+  /** The site a person checks in at: their gate's site, else the default of their group. */
+  const siteFor = (employee: PayrollEmployee): string | null => {
+    const bound = gateSites.get(employee.code);
+    if (bound) return bound;
+    if (employee.group === "Bán hàng") return null;
+    if (employee.group === "Bếp Tân Tạo") return siteOptions.find((item) => item.code === "warehouse_tan_tao")?.id ?? null;
+    return site?.id ?? null;
+  };
 
   // Today's shift is still running: a check-in without a check-out is not an
   // issue until the Vietnam day is over (the staff portal applies the same rule).
@@ -310,9 +328,10 @@ export function GpsAttendanceAdmin({ employees }: GpsAttendanceAdminProps) {
             employees.map((employee) => {
               const enabled = gates.get(employee.code) === true;
               const device = activeDevices.find((item) => item.employee_code === employee.code);
+              const siteId = siteFor(employee);
               return (
-                <div key={employee.code} className="flex items-center gap-3 px-4 py-3 text-sm">
-                  <div className="min-w-0 flex-1">
+                <div key={employee.code} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 text-sm">
+                  <div className="min-w-[10rem] flex-1">
                     <p className="truncate font-medium">{employee.name}</p>
                     <p className="truncate text-xs text-muted-foreground">
                       {employee.code} · {device ? `Máy: ${device.user_agent_family ?? "đã gắn"}` : "Chưa gắn máy"} ·{" "}
@@ -333,9 +352,35 @@ export function GpsAttendanceAdmin({ employees }: GpsAttendanceAdminProps) {
                       Gỡ máy
                     </Button>
                   ) : null}
+                  <select
+                    aria-label={`Nơi chấm công của ${employee.name}`}
+                    className="h-8 max-w-[9.5rem] shrink-0 truncate rounded-md border bg-background px-2 text-xs"
+                    value={siteId ?? ""}
+                    disabled={admin.setGate.isPending || siteOptions.length === 0}
+                    onChange={(event) => {
+                      const next = event.target.value || null;
+                      if (!next || next === siteId) return;
+                      run(
+                        () =>
+                          admin.setGate.mutateAsync({
+                            employeeCode: employee.code,
+                            enabled,
+                            geofenceLocationId: next,
+                          }),
+                        `Đã đổi nơi chấm công của ${employee.name}`,
+                      );
+                    }}
+                  >
+                    {!siteId ? <option value="">Chọn nơi chấm công</option> : null}
+                    {siteOptions.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}
+                      </option>
+                    ))}
+                  </select>
                   <Switch
                     checked={enabled}
-                    disabled={admin.setGate.isPending || !site?.id}
+                    disabled={admin.setGate.isPending || !siteId}
                     aria-label={`Chấm công GPS cho ${employee.name}`}
                     onCheckedChange={(checked) =>
                       run(
@@ -343,7 +388,7 @@ export function GpsAttendanceAdmin({ employees }: GpsAttendanceAdminProps) {
                           admin.setGate.mutateAsync({
                             employeeCode: employee.code,
                             enabled: checked,
-                            geofenceLocationId: site?.id ?? null,
+                            geofenceLocationId: siteId,
                           }),
                         checked ? `Đã bật chấm công cho ${employee.name}` : `Đã tắt chấm công cho ${employee.name}`,
                       )

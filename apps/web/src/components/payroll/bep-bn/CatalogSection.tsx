@@ -9,6 +9,7 @@ import {
   Smartphone,
   Truck,
   UserPlus,
+  Store,
   Warehouse,
   type LucideIcon,
 } from "lucide-react";
@@ -29,7 +30,7 @@ import type { BepBnDataSource, BepBnEmployeeContact, BepBnPeriodData } from "./t
 import { formatAdjustmentValue } from "./format";
 import { MissionGiftBar, MissionGiftButton, useMissionGifts } from "./MissionGift";
 
-const GROUPS: PayrollGroup[] = ["Văn phòng", "Bếp bánh", "Bếp Tân Tạo", "Kho BN", "Giao hàng"];
+const GROUPS: PayrollGroup[] = ["Văn phòng", "Bếp bánh", "Bếp Tân Tạo", "Bán hàng", "Kho BN", "Giao hàng"];
 
 function typeLabel(type: EmploymentType): string {
   return type === "part_time" ? "Part-time" : type === "delivery" ? "Giao hàng" : "Chính thức";
@@ -290,6 +291,12 @@ const GROUP_META: Record<PayrollGroup, { icon: LucideIcon; tile: string; bar: st
     tile: "bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300",
     bar: "bg-rose-500",
     avatar: "bg-rose-100 text-rose-800 dark:bg-rose-500/15 dark:text-rose-200",
+  },
+  "Bán hàng": {
+    icon: Store,
+    tile: "bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300",
+    bar: "bg-amber-500",
+    avatar: "bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-200",
   },
   "Kho BN": {
     icon: Warehouse,

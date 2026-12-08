@@ -86,6 +86,16 @@ test("recognises Bếp Tân Tạo from the attendance department instead of fall
   assert.deepEqual(add[0].missing, ["salary"]);
 });
 
+test("recognises Bán hàng from the attendance department instead of falling back", () => {
+  const rows = [row({ employeeCode: "00041", date: "2026-12-01", department: "Bán hàng" })];
+  const { add } = suggestCatalogSync({ period, rows, employees: [], previousEmployees: [] });
+
+  assert.equal(add.length, 1);
+  assert.equal(add[0].employee.group, "Bán hàng");
+  assert.equal(add[0].employee.employmentType, "official");
+  assert.deepEqual(add[0].missing, ["salary"]);
+});
+
 test("reuses the previous period row (dropping end date) when the code was known", () => {
   const previous: PayrollEmployee = {
     code: "00020",

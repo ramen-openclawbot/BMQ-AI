@@ -237,7 +237,7 @@ test("toPeriodInsertRow builds the insert payload for createPeriod", () => {
     name: "Tháng 10/2026",
     dateFrom: "2026-10-01",
     dateTo: "2026-10-31",
-    standardDaysByGroup: { "Văn phòng": 22, "Bếp bánh": 27, "Bếp Tân Tạo": 26, "Kho BN": 27, "Giao hàng": 26 },
+    standardDaysByGroup: { "Văn phòng": 22, "Bếp bánh": 27, "Bếp Tân Tạo": 26, "Bán hàng": 26, "Kho BN": 27, "Giao hàng": 26 },
     holidays: ["2026-10-01"],
   };
 
@@ -246,7 +246,7 @@ test("toPeriodInsertRow builds the insert payload for createPeriod", () => {
     period_name: "Tháng 10/2026",
     date_from: "2026-10-01",
     date_to: "2026-10-31",
-    standard_days_by_group: { "Văn phòng": 22, "Bếp bánh": 27, "Bếp Tân Tạo": 26, "Kho BN": 27, "Giao hàng": 26 },
+    standard_days_by_group: { "Văn phòng": 22, "Bếp bánh": 27, "Bếp Tân Tạo": 26, "Bán hàng": 26, "Kho BN": 27, "Giao hàng": 26 },
     holidays: ["2026-10-01"],
   });
 });
@@ -747,4 +747,14 @@ test("normalizeGroup accepts Bếp Tân Tạo and the upsert keeps the name", ()
 
   const upsert = toEmployeeUpsertRow("period-1", employee);
   assert.equal(upsert.group_name, "Bếp Tân Tạo");
+});
+
+test("normalizeGroup accepts Bán hàng and the upsert keeps the name", () => {
+  assert.equal(normalizeGroup("Bán hàng"), "Bán hàng");
+
+  const employee = mapEmployeeRow(employeeRow({ group_name: "Bán hàng" }), "2026-12-01");
+  assert.equal(employee.group, "Bán hàng");
+
+  const upsert = toEmployeeUpsertRow("period-1", employee);
+  assert.equal(upsert.group_name, "Bán hàng");
 });

@@ -16,6 +16,7 @@ const WEEKDAYS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
 const GROUPS: { name: string; label: string }[] = [
   { name: "Bếp bánh", label: "Bếp bánh" },
   { name: "Bếp Tân Tạo", label: "Bếp Tân Tạo" },
+  { name: "Bán hàng", label: "Bán hàng" },
   { name: "Kho BN", label: "Đóng gói (Kho Q7)" },
 ];
 const HOUR_TONES: Record<number, string> = {

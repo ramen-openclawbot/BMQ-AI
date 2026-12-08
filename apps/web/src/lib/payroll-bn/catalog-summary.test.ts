@@ -70,5 +70,5 @@ test("fund = fixed pay of active staff + part-time hours worked so far", () => {
   const bep = summary.groups.find((group) => group.group === "Bếp bánh");
   assert.equal(bep?.leftCount, 1);
   assert.equal(bep?.fund, 0);
-  assert.deepEqual(summary.groups.map((group) => group.group), ["Văn phòng", "Bếp bánh", "Bếp Tân Tạo", "Kho BN", "Giao hàng"]);
+  assert.deepEqual(summary.groups.map((group) => group.group), ["Văn phòng", "Bếp bánh", "Bếp Tân Tạo", "Bán hàng", "Kho BN", "Giao hàng"]);
 });

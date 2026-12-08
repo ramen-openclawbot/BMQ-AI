@@ -83,6 +83,18 @@ export interface PayrollAttendanceAdminSite {
   configured: boolean;
 }
 
+/** One active geofence from list_payroll_bn_attendance().sites. */
+export interface PayrollAttendanceAdminSiteOption {
+  id: string;
+  code: string;
+  name: string;
+  location_type: "kiosk" | "warehouse" | "kitchen";
+  latitude: number | null;
+  longitude: number | null;
+  accepted_radius_m: number;
+  configured?: boolean;
+}
+
 export interface PayrollAttendanceAdminConsent {
   employee_code: string;
   consent_version: string;
@@ -98,6 +110,8 @@ export interface PayrollAttendanceAdminList {
   gates: PayrollAttendanceAdminGate[];
   consents: PayrollAttendanceAdminConsent[];
   site: PayrollAttendanceAdminSite | null;
+  /** Every active attendance geofence location, for choosing a gate target. */
+  sites: PayrollAttendanceAdminSiteOption[];
 }
 
 export interface PayrollAttendanceAdminDevice {
@@ -192,7 +206,7 @@ export function usePayrollBnAttendanceAdmin(options: PayrollAttendanceAdminOptio
         p_from: from,
         p_to: to,
       });
-      return (data || { from, to, events: [], days: [], gates: [], consents: [], site: null }) as PayrollAttendanceAdminList;
+      return (data || { from, to, events: [], days: [], gates: [], consents: [], site: null, sites: [] }) as PayrollAttendanceAdminList;
     },
   });
 

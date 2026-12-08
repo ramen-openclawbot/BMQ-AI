@@ -210,6 +210,7 @@ const PAYROLL_GROUPS: readonly PayrollGroup[] = [
   "Văn phòng",
   "Bếp bánh",
   "Bếp Tân Tạo",
+  "Bán hàng",
   "Kho BN",
   "Giao hàng",
 ];

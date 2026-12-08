@@ -212,7 +212,7 @@ function ImportHistory({ data }: { data: BepBnPeriodData }) {
 
 const BULK_CONCURRENCY = 6;
 
-const GROUP_ORDER = ["Bếp bánh", "Bếp Tân Tạo", "Kho BN", "Giao hàng", "Văn phòng"];
+const GROUP_ORDER = ["Bếp bánh", "Bếp Tân Tạo", "Bán hàng", "Kho BN", "Giao hàng", "Văn phòng"];
 
 /** Groups shown in the standard-days picker: those of the catalogue, then any already set. */
 function standardDayGroups(data: BepBnPeriodData): string[] {

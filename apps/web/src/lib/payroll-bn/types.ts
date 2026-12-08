@@ -6,7 +6,7 @@
 //
 // The engine accepts per-employee figures for the period:
 //   * employment type  — official (chính thức) or part_time
-//   * group            — Văn phòng, Bếp bánh, Bếp Tân Tạo, Kho BN or Giao hàng
+//   * group            — Văn phòng, Bếp bánh, Bếp Tân Tạo, Bán hàng, Kho BN or Giao hàng
 //   * monthly salary, hourly rate, allowance, start/end date, terminated flag
 //   * actual work days / part-time hours / overtime hours, each with a source
 // Every quantity can either be entered directly from the payroll sheet
@@ -64,7 +64,7 @@ export interface PayrollBnCurrentPeriod {
 }
 
 /** The Bếp BN payroll groups, including delivery drivers. */
-export type PayrollGroup = "Văn phòng" | "Bếp bánh" | "Bếp Tân Tạo" | "Kho BN" | "Giao hàng";
+export type PayrollGroup = "Văn phòng" | "Bếp bánh" | "Bếp Tân Tạo" | "Bán hàng" | "Kho BN" | "Giao hàng";
 
 export type EmploymentType = "official" | "part_time" | "delivery";
 
