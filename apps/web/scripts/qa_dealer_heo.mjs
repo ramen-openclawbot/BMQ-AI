@@ -139,7 +139,7 @@ function assistantAnswer(body) {
 
 
 const ZERO = { extra_que: 0, from_extra_vnd: 0, from_spins_vnd: 0, bread_qty: 0, total_vnd: 0, spin_count: 0, days_to_break: 31, recent_spins: [] };
-const HEO_SUMMARY = { extra_que: 257, from_extra_vnd: 128500, from_spins_vnd: 58000, bread_qty: 10, total_vnd: 186500, spin_count: 9, days_to_break: 31,
+const HEO_SUMMARY = { current_week: { start: "2026-12-08", end: "2026-12-14", target_que: 364, quantity: 120, missing_que: 244, extra_que: 0 }, extra_que: 257, from_extra_vnd: 128500, from_spins_vnd: 58000, bread_qty: 10, total_vnd: 186500, spin_count: 9, days_to_break: 31,
   recent_spins: [{ amount_vnd: 20000, bread_qty: 0, prize_kind: "coin", is_jackpot: false, created_at: "2026-12-14T03:00:00Z", order_id: "o1" },
     { amount_vnd: 0, bread_qty: 10, prize_kind: "bread", is_jackpot: false, created_at: "2026-12-13T03:00:00Z", order_id: "o2" }] };
 let heoEnrollment = "none";
@@ -266,7 +266,7 @@ try {
     const strip = page.locator("[data-dealer-assistant-proposal] [data-dealer-heo-strip]");
     await strip.waitFor({ timeout: 15000 });
     await strip.scrollIntoViewIfNeeded();
-    assert.match(await strip.textContent(), /Vượt 77 que → \+38\.500đ/);
+    assert.match(await strip.textContent(), /Tuần 08\/12–14\/12: còn 44 que nữa là bắt đầu bỏ heo/);
     assert.match(await strip.textContent(), /được lắc heo/);
     await page.screenshot({ path: `${EVIDENCE}/heo-strip-${tag}.png` });
     await page.locator("[data-dealer-assistant-action='submit']").click();

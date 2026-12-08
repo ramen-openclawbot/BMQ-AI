@@ -104,6 +104,16 @@ const openLabel = (s: ActiveStatus) => {
 };
 const requiredOf = (s: ActiveStatus) => Math.max(1, Number(s.spin_required_quantity) || Math.ceil(baselineOf(s)) || 1);
 
+/** This week's total against the weekly target (from 08/12). */
+function WeekProgress({ week }: { week: NonNullable<ActiveStatus["summary"]["current_week"]> }) {
+  return (
+    <p className="dealer-heo-week" data-dealer-heo-week>
+      Tuần {dm(week.start)}–{dm(week.end)}: <b>{que(week.quantity)} / {que(week.target_que)} que</b>
+      {week.missing_que > 0 ? ` · còn ${que(Math.ceil(week.missing_que))} que nữa là bỏ heo` : ` · đã vượt ${que(week.extra_que)} que`}
+    </p>
+  );
+}
+
 /** Full rules, shown inside the offer dialog and "Thể lệ" sheets. */
 function RulesList({ status }: { status: ActiveStatus }) {
   const base = que(baselineOf(status));
@@ -112,7 +122,7 @@ function RulesList({ status }: { status: ActiveStatus }) {
   return (
     <ol className="dealer-heo-steps">
       <li><i>1</i><span><b>Mức của anh/chị là {base} que/ngày</b> — trung bình mỗi ngày trong tháng 11 của chính anh/chị.</span></li>
-      <li><i>2</i><span><b>Đặt vượt mức mỗi ngày:</b> mỗi que vượt <b>+{rate}</b> vào heo. Ngày đặt thấp hơn mức thì không bị trừ.</span></li>
+      <li><i>2</i><span><b>Từ 08/12 tính theo tổng tuần:</b> tuần 08–14, 15–21, 22–28/12 có mức {base} × 7 que, tuần 29–31/12 có mức {base} × 3 que. Tổng que cả tuần vượt mức thì mỗi que vượt <b>+{rate}</b> vào heo. Tuần tham gia giữa chừng chỉ tính từ ngày tham gia. Tuần 01–07/12 đã tính theo từng ngày và giữ nguyên.</span></li>
       <li><i>3</i><span><b>Lắc heo:</b> mỗi đơn từ <b>{need} que trở lên</b> được lắc 1 lần, rơi ra xu, bánh tặng hoặc Heo Vàng. Đơn dưới {need} que chưa được lắc.</span></li>
       <li><i>4</i><span><b>Đập heo ngày {dm(status.campaign.break_on)}:</b> tiền trong heo trừ vào công nợ hoặc chuyển khoản, bánh tặng giao kèm đơn.</span></li>
     </ol>
@@ -224,7 +234,7 @@ export function DealerHeoBanner() {
               <span>Heo bắt đầu tính từ đơn giao ngày {dm(status.campaign.starts_on)}</span>
             </div>
           </div>
-          <p>Mức của anh/chị: <b>{que(baselineOf(status))} que/ngày</b>. Đặt vượt mức mỗi ngày: mỗi que +{formatHeoVnd(status.campaign.rate)} vào heo.</p>
+          <p>Mức của anh/chị: <b>{que(baselineOf(status))} que/ngày</b>. Tổng que cả tuần vượt mức tuần: mỗi que +{formatHeoVnd(status.campaign.rate)} vào heo.</p>
           <button type="button" className="dealer-heo-btn dealer-heo-btn--light" onClick={openDealerHeoOffer}>Xem thể lệ</button>
         </>
       ) : mode === "joined" ? (
@@ -240,7 +250,8 @@ export function DealerHeoBanner() {
             <div><b>{que(s.extra_que)} que</b><span>đã bán thêm</span></div>
             <div><b>{que(baselineOf(status))} que/ngày</b><span>mức của anh/chị (T{Number(status.baseline_month?.slice(5) || 11)})</span></div>
           </div>
-          <p>Đặt vượt mức mỗi ngày: mỗi que +{formatHeoVnd(status.campaign.rate)} vào heo. Đơn từ {que(requiredOf(status))} que được lắc heo.</p>
+          {s.current_week ? <WeekProgress week={s.current_week} /> : null}
+          <p>Tổng que cả tuần vượt mức tuần: mỗi que +{formatHeoVnd(status.campaign.rate)} vào heo. Đơn từ {que(requiredOf(status))} que được lắc heo.</p>
           <button type="button" className="dealer-heo-btn dealer-heo-btn--light" onClick={openDealerHeoOffer}>Xem thể lệ</button>
         </>
       ) : (
@@ -249,7 +260,7 @@ export function DealerHeoBanner() {
             <span className="dealer-heo-pig" aria-hidden="true">🐷</span>
             <div className="min-w-0">
               <strong>Mức của anh/chị: {que(baselineOf(status))} que/ngày</strong>
-              <span>Đặt trên mức này mỗi ngày là có thưởng</span>
+              <span>Tổng tuần vượt mức (mức × số ngày) là có thưởng</span>
             </div>
           </div>
           <p>{mode === "declined" ? "Anh/chị đang không tham gia. Muốn tham gia lại bất cứ lúc nào." : "Bán thêm mỗi que, heo thêm " + formatHeoVnd(status.campaign.rate) + ". Đập heo " + dm(status.campaign.break_on) + " lấy tiền Tết."}</p>
@@ -374,12 +385,12 @@ export function DealerHeoOrdersCard() {
         ) : mode === "joined" ? (
           <>
             <b>Heo Đất Tết · {formatHeoVnd(s.total_vnd)}</b>
-            <small>Đã bán thêm {que(s.extra_que)} que · mức {que(baselineOf(status))} que/ngày · còn {s.days_to_break} ngày đập heo</small>
+            <small>{s.current_week ? `Tuần ${dm(s.current_week.start)}–${dm(s.current_week.end)}: ${que(s.current_week.quantity)}/${que(s.current_week.target_que)} que` : `Đã bán thêm ${que(s.extra_que)} que · mức ${que(baselineOf(status))} que/ngày`} · còn {s.days_to_break} ngày đập heo</small>
           </>
         ) : (
           <>
             <b>Heo Đất Tết · {mode === "declined" ? "Tham gia lại" : "Tham gia ngay"}</b>
-            <small>Mức của anh/chị {que(baselineOf(status))} que/ngày · đặt trên mức là có thưởng</small>
+            <small>Mức của anh/chị {que(baselineOf(status))} que/ngày · tổng tuần vượt mức là có thưởng</small>
           </>
         )}
       </span>
@@ -402,16 +413,24 @@ export function DealerHeoOrderStrip({ quantity }: { quantity: number }) {
     );
   }
   const base = baselineOf(status);
-  const extra = Math.max(0, quantity - base);
+  const week = status.summary.current_week ?? null;
   const need = status.campaign.is_test ? 1 : requiredOf(status);
   const missing = Math.max(0, need - quantity);
+  // From 08/12 the pig counts the whole week's total, not one order or one day.
+  // The strip has no delivery date, so it prices against the current week.
+  const before = week ? Math.max(0, week.quantity - week.target_que) : 0;
+  const after = week ? Math.max(0, week.quantity + quantity - week.target_que) : 0;
+  const extra = week ? Math.max(0, after - before) : 0;
+  const stillShort = week ? Math.max(0, week.target_que - week.quantity - quantity) : 0;
   return (
     <div className="dealer-heo-strip" data-dealer-heo-strip>
       <span aria-hidden="true">🐷</span>
       <div>
-        {extra > 0
-          ? <b>Vượt {que(extra)} que → +{formatHeoVnd(extra * status.campaign.rate)} vào heo</b>
-          : <b>Thêm {que(Math.max(1, Math.ceil(base - quantity)))} que nữa là bắt đầu bỏ heo</b>}
+        {!week
+          ? <b>Heo tính theo tổng que cả tuần (mức {que(base)} que/ngày)</b>
+          : extra > 0
+            ? <b>Tuần {dm(week.start)}–{dm(week.end)} vượt mức · đơn này +{formatHeoVnd(Math.round(extra * status.campaign.rate))} vào heo</b>
+            : <b>Tuần {dm(week.start)}–{dm(week.end)}: còn {que(Math.max(1, Math.ceil(stillShort)))} que nữa là bắt đầu bỏ heo</b>}
         <small>
           Heo đang có {formatHeoVnd(status.summary.total_vnd)}
           {status.campaign.spin_enabled_for_me

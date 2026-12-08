@@ -20,7 +20,12 @@ import {
   HEO_NOV_BASELINE_DAYS,
   HEO_NOV_BASELINE_END,
   HEO_NOV_BASELINE_START,
+  HEO_WEEKLY_FROM,
+  heoEffectiveStart,
   heoSpinShortfall,
+  heoWeekBlock,
+  heoWeekEligibleDays,
+  heoWeekTargetQue,
   previewOrderExtra,
   type HeoDailyQuantity,
   type HeoSpinInput,
@@ -195,13 +200,52 @@ serve(async (req) => {
         return errorResponse(req, "Ngày giao hoặc số que không hợp lệ.", 400, "invalid_preview_input");
       }
 
-      const existingDayQuantity = await loadDayQuantity(supabase, customerId, deliveryDate);
+      const effectiveStart = heoEffectiveStart(windowStart, enrollment.joined_on);
+      const outsideWindow = Boolean(
+        (windowStart && deliveryDate < windowStart) ||
+          (windowEnd && deliveryDate > windowEnd),
+      );
+      const beforeJoin = Boolean(effectiveStart && deliveryDate < effectiveStart);
+      const canEarn = enrollment.status === "joined" && !outsideWindow && !beforeJoin;
+      const weeklyBlock = canEarn && deliveryDate >= HEO_WEEKLY_FROM
+        ? heoWeekBlock(deliveryDate, windowEnd)
+        : null;
+      let existingDayQuantity = 0;
+      let weekly: { targetQuantity: number; existingBlockQuantity: number } | null = null;
+
+      if (weeklyBlock) {
+        // The whole block is priced together: use every order already placed in
+        // it, starting from the dealer's join date, not just the preview day.
+        const existingBlockQuantity = prefetched.daily.reduce((sum, row) => {
+          if (row.date < weeklyBlock.start || row.date > weeklyBlock.end) return sum;
+          if (effectiveStart && row.date < effectiveStart) return sum;
+          return sum + toNumber(row.quantity);
+        }, 0);
+        weekly = {
+          targetQuantity: heoWeekTargetQue(
+            baselineAvgPerDay,
+            heoWeekEligibleDays(weeklyBlock, effectiveStart),
+          ),
+          existingBlockQuantity,
+        };
+      } else if (canEarn) {
+        existingDayQuantity = await loadDayQuantity(supabase, customerId, deliveryDate);
+      }
+
       const preview = previewOrderExtra({
         baselineAvgPerDay,
         existingDayQuantity,
         orderQuantity: quantity,
         ratePerExtraQue: campaign.rate_per_extra_que_vnd,
+        deliveryDate,
+        weekly,
       });
+      // The summary never pays before joining, before the join date, or outside
+      // the window; keep the preview's money in sync while leaving spin
+      // eligibility on its existing order-quantity rule.
+      const pricedPreview = canEarn
+        ? preview
+        : { ...preview, extra_que: 0, extra_vnd: 0 };
       const shortfall = heoSpinShortfall({
         baselineAvgPerDay,
         orderQuantity: quantity,
@@ -210,7 +254,7 @@ serve(async (req) => {
       return jsonResponse(req, {
         success: true,
         preview: {
-          ...preview,
+          ...pricedPreview,
           spin_required_quantity: shortfall.required_quantity,
           spin_missing_quantity: shortfall.missing_quantity,
         },
@@ -434,9 +478,11 @@ async function loadSummary(
   };
 
   // Dealers that have not joined (or declined) see no money at all, but still
-  // see the countdown to the day the pig is broken.
+  // see the countdown to the day the pig is broken. They also get no weekly
+  // target for a programme they are not part of.
   if (options.enrollment.status !== "joined") {
-    return computeHeoSummary({ ...base, dailyQuantities: [], spins: [] });
+    const summary = computeHeoSummary({ ...base, dailyQuantities: [], spins: [] });
+    return { ...summary, current_week: null };
   }
 
   const [dailyQuantities, spins] = options.prefetched

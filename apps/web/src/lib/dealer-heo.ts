@@ -7,6 +7,8 @@
  */
 
 export const HEO_CAMPAIGN_CODE = "heo-tet-2026";
+/** First day priced by 7-day totals instead of a single day. */
+export const HEO_WEEKLY_FROM = "2026-12-08";
 
 export type DealerHeoPrize = {
   label: string;
@@ -40,6 +42,15 @@ export type DealerHeoRecentSpin = {
   order_id: string;
 };
 
+export type DealerHeoCurrentWeek = {
+  start: string;
+  end: string;
+  target_que: number;
+  quantity: number;
+  missing_que: number;
+  extra_que: number;
+};
+
 export type DealerHeoSummary = {
   extra_que: number;
   from_extra_vnd: number;
@@ -49,6 +60,8 @@ export type DealerHeoSummary = {
   spin_count: number;
   days_to_break: number;
   recent_spins: DealerHeoRecentSpin[];
+  /** Block containing today; null before 08/12 or outside the campaign window. */
+  current_week?: DealerHeoCurrentWeek | null;
 };
 
 export type DealerHeoStatusResponse =
@@ -112,11 +125,20 @@ export type DealerHeoErrorResponse = {
   code?: string;
 };
 
+export type PreviewWeeklyContext = {
+  targetQuantity: number | string | null | undefined;
+  existingBlockQuantity: number | string | null | undefined;
+};
+
 export type PreviewOrderExtraInput = {
   baselineAvgPerDay: number | string | null | undefined;
   existingDayQuantity: number | string | null | undefined;
   orderQuantity: number | string | null | undefined;
   ratePerExtraQue: number | string | null | undefined;
+  /** Delivery date; weekly blocks apply from HEO_WEEKLY_FROM. */
+  deliveryDate?: string | Date | null;
+  /** Whole-block target and quantity already ordered in the block (weekly dates). */
+  weekly?: PreviewWeeklyContext | null;
 };
 
 export type PreviewOrderExtra = DealerHeoPreview;
@@ -130,30 +152,59 @@ export function formatHeoVnd(value: number | string | null | undefined): string 
 }
 
 /**
- * Price only the newly crossed part of a delivery day. If the day is already
- * above the baseline, the whole order is extra; otherwise only the part that
- * crosses the baseline counts. The spin threshold compares the order quantity,
- * not the day total, with the baseline (at least 1 que when baseline is 0).
+ * Price only the newly crossed part of an order. From 08/12 the whole delivery
+ * block is compared with its target (`baseline x eligible days`); before that
+ * the original per-day baseline applies. The spin threshold compares the order
+ * quantity, not the day total, with the baseline (at least 1 que when baseline is 0).
  */
 export function previewOrderExtra(input: PreviewOrderExtraInput): PreviewOrderExtra {
   const baseline = Math.max(0, toNumber(input.baselineAvgPerDay));
-  const existing = Math.max(0, toNumber(input.existingDayQuantity));
   const orderQuantity = Math.max(0, toNumber(input.orderQuantity));
   const rate = Math.max(0, toNumber(input.ratePerExtraQue));
+  const deliveryDate = dateKey(input.deliveryDate);
+  const isWeeklyDate = deliveryDate !== null && deliveryDate >= HEO_WEEKLY_FROM;
 
-  const overageBefore = Math.max(0, existing - baseline);
-  const overageAfter = Math.max(0, existing + orderQuantity - baseline);
-  const extraQue = Math.max(0, overageAfter - overageBefore);
+  let extraQue = 0;
+  if (isWeeklyDate) {
+    // Weekly dates have no per-day fallback: without the block context we
+    // cannot know the weekly target, so pay nothing instead of over-reporting.
+    if (input.weekly) {
+      const target = Math.max(0, toNumber(input.weekly.targetQuantity));
+      const existingBlock = Math.max(0, toNumber(input.weekly.existingBlockQuantity));
+      const overageBefore = Math.max(0, existingBlock - target);
+      const overageAfter = Math.max(0, existingBlock + orderQuantity - target);
+      extraQue = Math.max(0, overageAfter - overageBefore);
+    }
+  } else {
+    const existing = Math.max(0, toNumber(input.existingDayQuantity));
+    const overageBefore = Math.max(0, existing - baseline);
+    const overageAfter = Math.max(0, existing + orderQuantity - baseline);
+    extraQue = Math.max(0, overageAfter - overageBefore);
+  }
   const requiredQuantity = baseline > 0 ? baseline : 1;
 
   return {
-    extra_que: extraQue,
+    extra_que: roundQue(extraQue),
     extra_vnd: Math.round(extraQue * rate),
     spin_eligible: orderQuantity >= requiredQuantity,
   };
 }
 
+function dateKey(value: string | Date | null | undefined): string | null {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return null;
+    return new Date(value.getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  }
+  if (value === null || value === undefined) return null;
+  const match = String(value).trim().match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : null;
+}
+
 function toNumber(value: number | string | null | undefined): number {
   const parsed = typeof value === "number" ? value : Number(value ?? 0);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function roundQue(value: number): number {
+  return Math.round(value * 100) / 100;
 }
