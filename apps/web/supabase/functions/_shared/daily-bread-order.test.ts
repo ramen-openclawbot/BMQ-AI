@@ -374,8 +374,38 @@ test("keeps lunar day 30 closure ahead of the window policy", () => {
     effectiveFromCutoffDate: "2026-07-31",
   }]);
 
-  assert.equal(result.locations[0].recommendedQuantity, 0);
-  assert.equal(result.locations[0].roundingDecision, "lunar_day_30_monthly_off");
+  assert.equal(result.locations[0].recommendedQuantity, 77);
+  assert.equal(result.locations[0].roundingDecision, "staff_note_order_override");
+  assert.equal(result.locations[0].closureReason, null);
+});
+
+test("lunar day 30: an explicit staff note lifts the closure, no note keeps it closed", () => {
+  const withNote = forecastVehicleBread([{
+    locationId: "a12801e6-e576-4638-8304-e94e697ff3c2",
+    locationCode: "HCM001-BV",
+    reports: [{ reportId: "bv-0712", reportDate: "2026-12-07", soldQuantity: 115, closingQuantity: 59, breadRowPresent: true, noteOrderQuantity: 60 }],
+  }], "2026-12-08");
+  assert.equal(withNote.totalQuantity, 60);
+  assert.equal(withNote.locations[0].recommendedQuantity, 60);
+  assert.equal(withNote.locations[0].closureReason, null);
+  assert.deepEqual(withNote.locations[0].staffNoteOrderOverride, { reportId: "bv-0712", quantity: 60 });
+
+  const noNote = forecastVehicleBread([{
+    locationId: "a12801e6-e576-4638-8304-e94e697ff3c2",
+    locationCode: "HCM001-BV",
+    reports: [{ reportId: "bv-0712", reportDate: "2026-12-07", soldQuantity: 115, closingQuantity: 59, breadRowPresent: true }],
+  }], "2026-12-08");
+  assert.equal(noNote.totalQuantity, 0);
+  assert.equal(noNote.locations[0].closureReason, "lunar_day_30_monthly_off");
+
+  // A note on an older report than the cutoff day never lifts the closure.
+  const staleNote = forecastVehicleBread([{
+    locationId: "a12801e6-e576-4638-8304-e94e697ff3c2",
+    locationCode: "HCM001-BV",
+    reports: [{ reportId: "bv-0706", reportDate: "2026-12-06", soldQuantity: 115, closingQuantity: 59, breadRowPresent: true, noteOrderQuantity: 60 }],
+  }], "2026-12-08");
+  assert.equal(staleNote.locations[0].closureReason, "lunar_day_30_monthly_off");
+  assert.equal(staleNote.totalQuantity, 0);
 });
 
 test("uses the 7-day formula when the cutoff note is not 20+ above it", () => {
@@ -520,7 +550,7 @@ test("ignores a DAT note that is not on the cutoff day", () => {
   assert.equal(result.locations[0].staffNoteOrderOverride, undefined);
 });
 
-test("keeps lunar day 30 closure ahead of a cutoff-day DAT note", () => {
+test("a cutoff-day DAT note lifts the lunar day 30 closure (owner 08/12/2026)", () => {
   const result = forecastVehicleBread([{
     locationId: "bv",
     locationCode: "HCM001-BV",
@@ -529,10 +559,11 @@ test("keeps lunar day 30 closure ahead of a cutoff-day DAT note", () => {
     ],
   }], "2026-08-12");
 
-  assert.equal(result.totalQuantity, 0);
-  assert.equal(result.locations[0].recommendedQuantity, 0);
-  assert.equal(result.locations[0].roundingDecision, "lunar_day_30_monthly_off");
-  assert.equal(result.locations[0].staffNoteOrderOverride, undefined);
+  assert.equal(result.totalQuantity, 77);
+  assert.equal(result.locations[0].recommendedQuantity, 77);
+  assert.equal(result.locations[0].roundingDecision, "staff_note_order_override");
+  assert.equal(result.locations[0].closureReason, null);
+  assert.deepEqual(result.locations[0].staffNoteOrderOverride, { reportId: "cutoff", quantity: 77 });
 });
 
 test("extracts only explicit auditable kiosk bread-order requests from free-text notes", () => {

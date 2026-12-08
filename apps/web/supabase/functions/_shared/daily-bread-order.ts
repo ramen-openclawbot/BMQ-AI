@@ -498,25 +498,6 @@ export function forecastVehicleBread(
       }
       : null;
 
-    if (closureReason) {
-      return {
-        locationId: location.locationId,
-        locationCode: location.locationCode,
-        reportCount: reports.length,
-        latestReportDate: reports[0]?.reportDate ?? null,
-        peakSoldQuantity,
-        latestClosingQuantity,
-        protectedDemandQuantity: 0,
-        netDemandQuantity: 0,
-        lowerBatchQuantity: 0,
-        upperBatchQuantity: 0,
-        recommendedQuantity: 0,
-        roundingDecision: "lunar_day_30_monthly_off" as const,
-        latestReportSource,
-        closureReason,
-      };
-    }
-
     const cutoffDate = deliveryDate ? previousDateKey(deliveryDate) : null;
     const cutoffReport = cutoffDate ? reports.find((report) => report.reportDate === cutoffDate) : null;
     const noteOrderQuantity = cutoffReport?.noteOrderQuantity == null
@@ -556,6 +537,32 @@ export function forecastVehicleBread(
         staffNoteOrderOverride,
       };
     };
+
+    // Owner 08/12/2026: the lunar day 30 closure stays the default, but an explicit
+    // "Mai nhập X" note in the cutoff report means the point is open, so the staff
+    // note wins and the closure is lifted for that delivery date.
+    if (closureReason && hasNoteOrder) {
+      return { ...noteOverride(), closureReason: null };
+    }
+
+    if (closureReason) {
+      return {
+        locationId: location.locationId,
+        locationCode: location.locationCode,
+        reportCount: reports.length,
+        latestReportDate: reports[0]?.reportDate ?? null,
+        peakSoldQuantity,
+        latestClosingQuantity,
+        protectedDemandQuantity: 0,
+        netDemandQuantity: 0,
+        lowerBatchQuantity: 0,
+        upperBatchQuantity: 0,
+        recommendedQuantity: 0,
+        roundingDecision: "lunar_day_30_monthly_off" as const,
+        latestReportSource,
+        closureReason,
+      };
+    }
 
     const dynamicPolicy = resolveDynamicVehicleBreadOrderPolicy(location, deliveryDate, dynamicOrderPolicies);
     if (dynamicPolicy) {
