@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { KioskAttendanceCard } from "@/components/kiosk-report/KioskAttendanceCard";
 import {
   AlertTriangle,
   BarChart3,
@@ -769,6 +770,8 @@ export default function KioskReportPortal() {
             {statusMessage}
           </div>
         )}
+
+        {actorType === "report_staff" && <KioskAttendanceCard onSessionExpired={() => void logout()} />}
 
         {actorType === "delivery_staff" && (
           <div className="mx-auto max-w-md space-y-4">

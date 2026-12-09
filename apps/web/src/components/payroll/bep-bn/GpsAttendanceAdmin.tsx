@@ -20,6 +20,7 @@ import {
 import { getCurrentLocation, type GeolocationResult } from "@/lib/payslip-portal/geolocation";
 import { attendanceMessage } from "../../../../supabase/functions/_shared/payroll-attendance.ts";
 import type { PayrollEmployee } from "@/lib/payroll-bn/types";
+import { ReportStaffLinks } from "./ReportStaffLinks";
 
 const SELFIE_BUCKET = "payroll-attendance-selfies";
 
@@ -216,6 +217,7 @@ export function GpsAttendanceAdmin({ employees }: GpsAttendanceAdminProps) {
 
   return (
     <div className="space-y-4">
+      <ReportStaffLinks employees={employees} />
       <SiteCard
         latitude={site?.latitude ?? null}
         longitude={site?.longitude ?? null}

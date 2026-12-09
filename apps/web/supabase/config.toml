@@ -175,6 +175,14 @@ verify_jwt = false
 [functions.report-daily-save]
 verify_jwt = false
 
+[functions.report-attendance-today]
+# krp_ report session + device-hash auth is enforced inside the function.
+verify_jwt = false
+
+[functions.report-attendance-checkin]
+# krp_ report session + device-hash auth is enforced inside the function.
+verify_jwt = false
+
 [functions.report-auth-logout]
 verify_jwt = false
 
