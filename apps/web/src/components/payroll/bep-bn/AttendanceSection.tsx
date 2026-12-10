@@ -281,6 +281,8 @@ function IssueReviewCard({
 
   const locked = data.period.status === "locked";
   const approved = Boolean(source.attendanceApprovedAt);
+  // A period with no punch at all must not be approved: payroll would be 0 công.
+  const noAttendance = !data.rows.some((row) => row.checkIn || row.checkOut);
   const canDecide = canEdit && !locked && !approved;
   const reviewable = useMemo(() => anomalies.filter(requiresReview), [anomalies]);
   const reviews = useMemo(() => new Map(source.issueReviews.map((item) => [reviewKey(item), item])), [source.issueReviews]);
@@ -351,6 +353,7 @@ function IssueReviewCard({
       "approve",
       async () => {
         if (daysInvalid) throw new Error("Ngày công chuẩn phải lớn hơn 0 và không quá 31.");
+        if (noAttendance) throw new Error("Kỳ này chưa có dữ liệu chấm công.");
         if (daysChanged) {
           const chosen: Record<string, number> = { ...(data.period.standardDaysByGroup ?? {}) };
           for (const group of groups) chosen[group] = parseDays(daysText(group)) as number;
@@ -369,7 +372,7 @@ function IssueReviewCard({
     onPreview({
       standardDays,
       pending: summary.pending,
-      approve: canEdit && !locked && !approved ? approve : null,
+      approve: canEdit && !locked && !approved && !noAttendance ? approve : null,
     });
   };
 
@@ -438,8 +441,10 @@ function IssueReviewCard({
               Đã duyệt bảng chấm công lúc {String(source.attendanceApprovedAt).slice(0, 16).replace("T", " ")}.
             </span>
           ) : (
-            <span className="text-sm">
-              {summary.pending > 0
+            <span className={cn("text-sm", noAttendance && "font-medium text-destructive")}>
+              {noAttendance
+                ? "Kỳ này chưa có dữ liệu chấm công. Lấy chấm công GPS hoặc upload file máy chấm công trước khi duyệt."
+                : summary.pending > 0
                 ? `Còn ${summary.pending} vấn đề chưa xử lý. Xử lý hết để duyệt bảng chấm công.`
                 : "Đã xử lý hết. Bấm Xem trước kỳ lương để kiểm tra từng người; đúng thì Duyệt."}
             </span>
@@ -458,7 +463,7 @@ function IssueReviewCard({
               </Button>
             ) : null}
             {!approved && canEdit && !locked ? (
-              <Button disabled={summary.pending > 0 || daysInvalid || busy !== null} onClick={() => void approve()} className="gap-2">
+              <Button disabled={noAttendance || summary.pending > 0 || daysInvalid || busy !== null} onClick={() => void approve()} className="gap-2">
                 {busy === "approve" ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                 Duyệt bảng chấm công
               </Button>
