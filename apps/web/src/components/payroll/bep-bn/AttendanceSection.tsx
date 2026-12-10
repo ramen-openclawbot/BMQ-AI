@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { CalendarDays, CheckCircle2, FileSpreadsheet, Loader2, ShieldCheck, Upload, Users } from "lucide-react";
+import { CalendarDays, CheckCircle2, Eye, FileSpreadsheet, Loader2, ShieldCheck, Upload, Users } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -157,10 +157,21 @@ interface AttendanceSectionProps {
   canEdit: boolean;
   onOpenEmployees: () => void;
   onApproved: () => void;
+  /** Opens the payroll preview with the standard days currently typed. */
+  onPreview?: (preview: PayrollPreviewRequest) => void;
+}
+
+export interface PayrollPreviewRequest {
+  /** Standard days per group as typed (unsaved values included). */
+  standardDays: Record<string, number>;
+  /** Issues still waiting for a decision. */
+  pending: number;
+  /** Saves the typed days and approves; null when the user cannot approve. */
+  approve: (() => Promise<void>) | null;
 }
 
 /** Steps 2–3 — see the attendance, decide each issue, approve. */
-export function AttendanceSection({ data, source, canEdit, onOpenEmployees, onApproved }: AttendanceSectionProps) {
+export function AttendanceSection({ data, source, canEdit, onOpenEmployees, onApproved, onPreview }: AttendanceSectionProps) {
   const anomalies = useMemo(
     () => detectAnomalies({ period: data.period, employees: data.employees, rows: data.rows }),
     [data.period, data.employees, data.rows],
@@ -187,7 +198,7 @@ export function AttendanceSection({ data, source, canEdit, onOpenEmployees, onAp
           </CardContent>
         </Card>
       ) : null}
-      <IssueReviewCard data={data} source={source} canEdit={canEdit} anomalies={anomalies} onApproved={onApproved} />
+      <IssueReviewCard data={data} source={source} canEdit={canEdit} anomalies={anomalies} onApproved={onApproved} onPreview={onPreview} />
       <ScheduleCompareCard periodId={data.id} />
       <AttendanceGrid data={data} rows={data.rows} anomalies={anomalies} />
     </div>
@@ -240,12 +251,14 @@ function IssueReviewCard({
   canEdit,
   anomalies,
   onApproved,
+  onPreview,
 }: {
   data: BepBnPeriodData;
   source: BepBnDataSource;
   canEdit: boolean;
   anomalies: Anomaly[];
   onApproved: () => void;
+  onPreview?: (preview: PayrollPreviewRequest) => void;
 }) {
   const { toast } = useToast();
   const [onlyPending, setOnlyPending] = useState(true);
@@ -349,6 +362,17 @@ function IssueReviewCard({
       "Đã duyệt bảng chấm công — bảng lương đã được tạo",
     );
 
+  const openPreview = () => {
+    if (!onPreview || daysInvalid) return;
+    const standardDays: Record<string, number> = { ...(data.period.standardDaysByGroup ?? {}) };
+    for (const group of groups) standardDays[group] = parseDays(daysText(group)) as number;
+    onPreview({
+      standardDays,
+      pending: summary.pending,
+      approve: canEdit && !locked && !approved ? approve : null,
+    });
+  };
+
   return (
     <Card>
       <CardHeader className="pb-3">
@@ -417,7 +441,7 @@ function IssueReviewCard({
             <span className="text-sm">
               {summary.pending > 0
                 ? `Còn ${summary.pending} vấn đề chưa xử lý. Xử lý hết để duyệt bảng chấm công.`
-                : "Đã xử lý hết. Duyệt bảng chấm công để tạo bảng lương."}
+                : "Đã xử lý hết. Bấm Xem trước kỳ lương để kiểm tra từng người; đúng thì Duyệt."}
             </span>
           )}
           <div className="flex flex-wrap gap-2">
@@ -425,6 +449,12 @@ function IssueReviewCard({
               <Button variant="outline" disabled={busy !== null} onClick={() => void acceptAllPending()} className="gap-2">
                 {busy === "bulk" ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                 Chấp nhận tất cả còn lại
+              </Button>
+            ) : null}
+            {!approved && onPreview ? (
+              <Button variant="outline" disabled={daysInvalid || busy !== null} onClick={openPreview} className="gap-2">
+                <Eye className="h-4 w-4" />
+                Xem trước kỳ lương
               </Button>
             ) : null}
             {!approved && canEdit && !locked ? (

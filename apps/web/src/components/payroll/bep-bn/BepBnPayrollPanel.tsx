@@ -23,7 +23,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
 import { applyIssueReviews } from "@/lib/payroll-bn/issue-review.ts";
-import { AttendanceSection, UploadCard } from "./AttendanceSection";
+import { AttendanceSection, UploadCard, type PayrollPreviewRequest } from "./AttendanceSection";
+import { AttendanceReviewExportCard } from "./AttendanceReviewExport";
 import { PayrollDraftSection } from "./PayrollDraftSection";
 import { CatalogSection } from "./CatalogSection";
 import { TodayOverview, type TodayTarget } from "./TodayOverview";
@@ -59,6 +60,7 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
   const goFromToday = (target: TodayTarget) => goSettings(target);
   const [confirmLock, setConfirmLock] = useState(false);
   const [boardOpen, setBoardOpen] = useState(false);
+  const [previewRequest, setPreviewRequest] = useState<(PayrollPreviewRequest & { periodId: string }) | null>(null);
   const [locking, setLocking] = useState(false);
   const source = useData(periodId);
 
@@ -74,6 +76,14 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
     () => (source.data ? { ...source.data, rows: applyIssueReviews(source.data.rows, source.issueReviews) } : null),
     [source.data, source.issueReviews],
   );
+
+  // Before approval the payroll tab is a preview, computed with the standard
+  // days typed on the Chấm công tab (not saved until the approval).
+  const activePreview = previewRequest && source.data && previewRequest.periodId === source.data.id ? previewRequest : null;
+  const previewData = useMemo<BepBnPeriodData | null>(() => {
+    if (!payrollData || !activePreview) return payrollData;
+    return { ...payrollData, period: { ...payrollData.period, standardDaysByGroup: activePreview.standardDays } };
+  }, [payrollData, activePreview]);
 
   const lock = async () => {
     if (!periodId) return;
@@ -214,8 +224,18 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
               source={source}
               canEdit={canEdit}
               onOpenEmployees={() => goSettings("employees")}
-              onApproved={() => setTab("payroll")}
+              onApproved={() => {
+                setPreviewRequest(null);
+                setTab("payroll");
+              }}
+              onPreview={(request) => {
+                setPreviewRequest({ ...request, periodId: source.data!.id });
+                setTab("payroll");
+              }}
             />
+          ) : null}
+          {source.data && !source.dataLoading ? (
+            <AttendanceReviewExportCard data={source.data} issueReviews={source.issueReviews} approved={approved} />
           ) : null}
           {canEdit ? (
             <Section id="board" title="Xem ngày khác · xếp hạng đúng giờ" open={boardOpen} onToggle={() => setBoardOpen((value) => !value)}>
@@ -228,14 +248,17 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
           {!payrollData ? (
             <EmptyCard text="Chưa có dữ liệu. Upload bảng chấm công ở tab Chấm công." />
           ) : !approved && payrollData.period.status !== "locked" ? (
-            <Card>
-              <CardContent className="flex flex-col gap-3 py-6 text-sm sm:flex-row sm:items-center sm:justify-between">
-                <span>Bảng lương được tạo sau khi bảng chấm công tháng này được duyệt.</span>
-                <Button variant="outline" className="self-start" onClick={() => setTab("attendance")}>
-                  Sang tab Chấm công
-                </Button>
-              </CardContent>
-            </Card>
+            <PayrollDraftSection
+              data={previewData ?? payrollData}
+              source={source}
+              canEdit={canEdit}
+              issueReviews={source.issueReviews}
+              preview={{
+                pending: activePreview ? activePreview.pending : null,
+                onApprove: activePreview?.approve ?? null,
+                onBack: () => setTab("attendance"),
+              }}
+            />
           ) : (
             <PayrollDraftSection
               data={payrollData}

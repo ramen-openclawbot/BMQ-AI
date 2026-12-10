@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Download, FileText, Loader2, PencilLine } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Download, Eye, FileText, Loader2, PencilLine } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,6 +17,9 @@ import { buildPayrollExportRows, buildPayrollWorkbook, formatChange, payrollExpo
 import { rationalToNumber } from "@/lib/payroll-bn/money.ts";
 import type { AdjustmentField, PayrollEmployeeLine } from "@/lib/payroll-bn/types.ts";
 import type { BepBnDataSource, BepBnPeriodData } from "./types";
+import { GroupChips, groupCounts } from "./AttendanceReviewExport";
+import { groupsPresent } from "@/lib/payroll-bn/attendance-review-export.ts";
+import type { PayrollGroup } from "@/lib/payroll-bn/types.ts";
 import { ADJUSTMENT_LABELS, VALUELESS_ADJUSTMENTS, formatAdjustmentValue, formatVnd } from "./format";
 
 interface PayrollDraftSectionProps {
@@ -25,9 +28,19 @@ interface PayrollDraftSectionProps {
   canEdit: boolean;
   /** Reviewer decisions, so excluded missing check-out days reach the notes. */
   issueReviews: IssueReview[];
+  /** Set before the attendance is approved: exports stay closed. */
+  preview?: PayrollPreviewMode;
 }
 
-export function PayrollDraftSection({ data, source, canEdit, issueReviews }: PayrollDraftSectionProps) {
+export interface PayrollPreviewMode {
+  /** Unresolved attendance issues (approval needs 0); null when unknown. */
+  pending: number | null;
+  /** Saves the standard days and approves; null when not allowed here. */
+  onApprove: (() => Promise<void>) | null;
+  onBack: () => void;
+}
+
+export function PayrollDraftSection({ data, source, canEdit, issueReviews, preview }: PayrollDraftSectionProps) {
   const { toast } = useToast();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [presetEmployee, setPresetEmployee] = useState<string | null>(null);
@@ -106,14 +119,56 @@ export function PayrollDraftSection({ data, source, canEdit, issueReviews }: Pay
     setDialogOpen(true);
   };
 
+  const [approving, setApproving] = useState(false);
+  const approveFromPreview = async () => {
+    if (!preview?.onApprove) return;
+    setApproving(true);
+    try {
+      await preview.onApprove();
+    } finally {
+      setApproving(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
+      {preview ? (
+        <Card className="border-amber-400/60 bg-amber-50/60 dark:bg-amber-950/20">
+          <CardContent className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-2.5 text-sm">
+              <Eye className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <div className="space-y-0.5">
+                <p className="font-semibold">Bản xem trước — chưa duyệt</p>
+                <p className="text-muted-foreground">
+                  {preview.pending === null
+                    ? "Tạm tính theo ngày công chuẩn đã lưu. Bấm Xem trước kỳ lương ở tab Chấm công để tính theo số đang nhập và duyệt từ đây."
+                    : preview.pending > 0
+                    ? `Còn ${preview.pending} vấn đề chấm công chưa xử lý. Số dưới đây tạm tính theo dữ liệu hiện tại.`
+                    : "Kiểm tra từng người. Sai thì quay lại sửa chấm công hoặc Điều chỉnh; đúng thì Duyệt rồi mới xuất bảng lương."}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2 self-start sm:self-center">
+              <Button variant="outline" className="gap-2" onClick={preview.onBack}>
+                <ArrowLeft className="h-4 w-4" />
+                Sửa chấm công
+              </Button>
+              {preview.onApprove ? (
+                <Button className="gap-2" disabled={(preview.pending ?? 1) > 0 || approving} onClick={() => void approveFromPreview()}>
+                  {approving ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+                  Duyệt bảng chấm công
+                </Button>
+              ) : null}
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
       <Card>
         <CardHeader className="flex flex-col gap-3 space-y-0 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-1.5">
-            <CardTitle className="text-base">Bảng lương nháp</CardTitle>
+            <CardTitle className="text-base">{preview ? "Xem trước bảng lương" : "Bảng lương nháp"}</CardTitle>
             <CardDescription>
-              Xuất PDF hoặc Excel để xem bảng lương chi tiết, có cột ± % so kỳ trước. Thực nhận làm tròn đến 1.000 đồng ở bước cuối.
+              {preview ? "Xuất Excel/PDF mở sau khi duyệt bảng chấm công. " : null}Xuất PDF hoặc Excel để xem bảng lương chi tiết, có cột ± % so kỳ trước. Thực nhận làm tròn đến 1.000 đồng ở bước cuối.
             </CardDescription>
           </div>
           <div className="flex flex-wrap gap-2 self-start">
@@ -121,7 +176,7 @@ export function PayrollDraftSection({ data, source, canEdit, issueReviews }: Pay
               variant="outline"
               className="gap-2"
               onClick={exportExcel}
-              disabled={result.employees.length === 0}
+              disabled={Boolean(preview) || result.employees.length === 0}
             >
               <Download className="h-4 w-4" />
               Xuất Excel
@@ -130,7 +185,7 @@ export function PayrollDraftSection({ data, source, canEdit, issueReviews }: Pay
               variant="outline"
               className="gap-2"
               onClick={() => void exportPdf()}
-              disabled={result.employees.length === 0 || pdfBusy}
+              disabled={Boolean(preview) || result.employees.length === 0 || pdfBusy}
             >
               {pdfBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
               Xuất PDF
@@ -164,9 +219,16 @@ export function PayrollDraftSection({ data, source, canEdit, issueReviews }: Pay
                   so {source.previousPeriodCode}
                 </>
               ) : null}
-              . Xem chi tiết từng người trong file PDF hoặc Excel.
+              .
             </p>
           )}
+          {result.employees.length > 0 ? (
+            <EmployeePreviewList
+              lines={result.employees}
+              comparison={comparison.byEmployee}
+              onAdjust={canAdjust ? (code) => openAdjust(code) : null}
+            />
+          ) : null}
         </CardContent>
       </Card>
 
@@ -394,5 +456,103 @@ function AdjustmentDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+const PREVIEW_QTY = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 });
+
+/** On-screen check of every employee: work days, late minutes and net pay. */
+function EmployeePreviewList({
+  lines,
+  comparison,
+  onAdjust,
+}: {
+  lines: PayrollEmployeeLine[];
+  comparison: Map<string, number | null>;
+  onAdjust: ((employeeCode: string) => void) | null;
+}) {
+  const [selected, setSelected] = useState<PayrollGroup[]>([]);
+  const groups = useMemo(() => groupsPresent(lines), [lines]);
+  const counts = useMemo(() => groupCounts(lines), [lines]);
+  const order = (group: string) => {
+    const index = groups.indexOf(group as PayrollGroup);
+    return index < 0 ? 99 : index;
+  };
+  const visible = lines
+    .filter((line) => selected.length === 0 || selected.includes(line.group))
+    .slice()
+    .sort((a, b) => order(a.group) - order(b.group) || a.employeeCode.localeCompare(b.employeeCode));
+  const subtotal = visible.reduce((sum, line) => sum + line.netPayRounded, 0n);
+
+  const daysText = (line: PayrollEmployeeLine) => {
+    if (line.group === "Giao hàng" || line.employmentType === "delivery") return `${PREVIEW_QTY.format(rationalToNumber(line.deliveryUnits))} công giao`;
+    if (line.employmentType === "part_time") return `${PREVIEW_QTY.format(rationalToNumber(line.partTimeHours))} giờ`;
+    return `${PREVIEW_QTY.format(rationalToNumber(line.workDays))}/${PREVIEW_QTY.format(rationalToNumber(line.standardDays))} ngày`;
+  };
+
+  return (
+    <div className="mt-4 space-y-3">
+      <GroupChips groups={groups} selected={selected} onChange={setSelected} counts={counts} />
+      <div className="overflow-hidden rounded-xl border">
+        <div className="hidden grid-cols-[minmax(0,1fr)_7.5rem_5.5rem_8.5rem_4.5rem] gap-3 border-b bg-muted/50 px-3 py-2 text-xs font-medium text-muted-foreground sm:grid">
+          <span>Nhân viên</span>
+          <span className="text-right">Công</span>
+          <span className="text-right">Đi trễ</span>
+          <span className="text-right">Thực nhận</span>
+          <span className="text-right">± kỳ trước</span>
+        </div>
+        <ul className="max-h-[520px] divide-y overflow-y-auto">
+          {visible.map((line) => {
+            const change = comparison.get(line.employeeCode) ?? null;
+            const changeText = change === null ? "—" : formatChange(change);
+            const big = change !== null && Math.abs(change) >= 20;
+            const content = (
+              <>
+                <div className="min-w-0">
+                  <p className="truncate font-medium">{line.employeeName}</p>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {line.group} · Mã {line.employeeCode}
+                  </p>
+                </div>
+                <div className="col-start-1 row-start-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs text-muted-foreground sm:contents sm:text-sm">
+                  <span className="tabular-nums sm:text-right sm:text-foreground">{daysText(line)}</span>
+                  <span className={cn("tabular-nums sm:text-right", line.lateMinutesDeducted > 0 ? "text-amber-700" : "sm:text-muted-foreground")}>
+                    {line.lateMinutesDeducted > 0 ? `trễ ${line.lateMinutesDeducted} phút` : <span className="hidden sm:inline">—</span>}
+                  </span>
+                </div>
+                <span className="row-start-1 col-start-2 text-right font-semibold tabular-nums sm:row-auto sm:col-auto">{formatVnd(line.netPayRounded)}</span>
+                <span
+                  className={cn(
+                    "row-start-2 col-start-2 text-right text-xs tabular-nums sm:row-auto sm:col-auto sm:text-sm",
+                    change === null ? "text-muted-foreground" : change > 0 ? "text-emerald-600" : change < 0 ? "text-red-600" : "",
+                    big && "font-semibold",
+                  )}
+                >
+                  {changeText}
+                </span>
+              </>
+            );
+            const rowClass =
+              "grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-2.5 text-left text-sm sm:grid-cols-[minmax(0,1fr)_7.5rem_5.5rem_8.5rem_4.5rem]";
+            return (
+              <li key={line.employeeCode}>
+                {onAdjust ? (
+                  <button type="button" className={cn(rowClass, "hover:bg-muted/60")} onClick={() => onAdjust(line.employeeCode)} title="Điều chỉnh">
+                    {content}
+                  </button>
+                ) : (
+                  <div className={rowClass}>{content}</div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+        <div className="flex items-center justify-between border-t bg-muted/40 px-3 py-2 text-sm">
+          <span className="text-muted-foreground">{visible.length} nhân viên</span>
+          <span className="font-semibold tabular-nums">{formatVnd(subtotal)}</span>
+        </div>
+      </div>
+      {onAdjust ? <p className="text-xs text-muted-foreground">Bấm vào một người để điều chỉnh (bắt buộc ghi lý do).</p> : null}
+    </div>
   );
 }
