@@ -247,10 +247,14 @@ function toStandardDaysByGroup(value: unknown): Record<string, number> {
   return result;
 }
 
-function toTimeValue(value: unknown): string | null {
+export function toTimeValue(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   const trimmed = String(value).trim();
-  return trimmed === "" ? null : trimmed;
+  if (trimmed === "") return null;
+  // GPS rows come from timestamps ("05:44:46.916333"); the engine reads only
+  // HH:MM:SS, so drop the fractional seconds.
+  const fractional = trimmed.match(/^(\d{2}:\d{2}:\d{2})\.\d+$/);
+  return fractional ? fractional[1] : trimmed;
 }
 
 /** A locked period can never go back to draft; anything else reads as draft. */

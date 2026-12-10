@@ -494,7 +494,7 @@ function EmployeePreviewList({
     <div className="mt-4 space-y-3">
       <GroupChips groups={groups} selected={selected} onChange={setSelected} counts={counts} />
       <div className="overflow-hidden rounded-xl border">
-        <div className="hidden grid-cols-[minmax(0,1fr)_7.5rem_5.5rem_8.5rem_4.5rem] gap-3 border-b bg-muted/50 px-3 py-2 text-xs font-medium text-muted-foreground sm:grid">
+        <div className="hidden grid-cols-[minmax(12rem,1fr)_7.5rem_6.5rem_8.5rem_5rem] gap-3 border-b bg-muted/50 px-3 py-2 text-xs font-medium text-muted-foreground md:grid">
           <span>Nhân viên</span>
           <span className="text-right">Công</span>
           <span className="text-right">Đi trễ</span>
@@ -514,16 +514,16 @@ function EmployeePreviewList({
                     {line.group} · Mã {line.employeeCode}
                   </p>
                 </div>
-                <div className="col-start-1 row-start-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs text-muted-foreground sm:contents sm:text-sm">
-                  <span className="tabular-nums sm:text-right sm:text-foreground">{daysText(line)}</span>
-                  <span className={cn("tabular-nums sm:text-right", line.lateMinutesDeducted > 0 ? "text-amber-700" : "sm:text-muted-foreground")}>
-                    {line.lateMinutesDeducted > 0 ? `trễ ${line.lateMinutesDeducted} phút` : <span className="hidden sm:inline">—</span>}
+                <div className="col-start-1 row-start-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs text-muted-foreground md:contents md:text-sm">
+                  <span className="tabular-nums md:text-right md:text-foreground">{daysText(line)}</span>
+                  <span className={cn("tabular-nums md:text-right", line.lateMinutesDeducted > 0 ? "text-amber-700" : "md:text-muted-foreground")}>
+                    {line.lateMinutesDeducted > 0 ? `trễ ${line.lateMinutesDeducted} phút` : <span className="hidden md:inline">—</span>}
                   </span>
                 </div>
-                <span className="row-start-1 col-start-2 text-right font-semibold tabular-nums sm:row-auto sm:col-auto">{formatVnd(line.netPayRounded)}</span>
+                <span className="row-start-1 col-start-2 text-right font-semibold tabular-nums md:row-auto md:col-auto">{formatVnd(line.netPayRounded)}</span>
                 <span
                   className={cn(
-                    "row-start-2 col-start-2 text-right text-xs tabular-nums sm:row-auto sm:col-auto sm:text-sm",
+                    "row-start-2 col-start-2 text-right text-xs tabular-nums md:row-auto md:col-auto md:text-sm",
                     change === null ? "text-muted-foreground" : change > 0 ? "text-emerald-600" : change < 0 ? "text-red-600" : "",
                     big && "font-semibold",
                   )}
@@ -533,7 +533,7 @@ function EmployeePreviewList({
               </>
             );
             const rowClass =
-              "grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-2.5 text-left text-sm sm:grid-cols-[minmax(0,1fr)_7.5rem_5.5rem_8.5rem_4.5rem]";
+              "grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-2.5 text-left text-sm md:grid-cols-[minmax(12rem,1fr)_7.5rem_6.5rem_8.5rem_5rem]";
             return (
               <li key={line.employeeCode}>
                 {onAdjust ? (

@@ -758,3 +758,13 @@ test("normalizeGroup accepts Bán hàng and the upsert keeps the name", () => {
   const upsert = toEmployeeUpsertRow("period-1", employee);
   assert.equal(upsert.group_name, "Bán hàng");
 });
+
+test("toTimeValue normalises GPS times with fractional seconds to HH:MM:SS", async () => {
+  const { toTimeValue } = await import("./db-mapping.ts");
+  assert.equal(toTimeValue("05:44:46.916333"), "05:44:46");
+  assert.equal(toTimeValue("16:37:27"), "16:37:27");
+  assert.equal(toTimeValue("08:00"), "08:00");
+  assert.equal(toTimeValue(" "), null);
+  assert.equal(toTimeValue(null), null);
+  assert.equal(toTimeValue("not a time"), "not a time");
+});
