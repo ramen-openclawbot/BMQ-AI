@@ -79,6 +79,16 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
 
   // Before approval the payroll tab is a preview, computed with the standard
   // days typed on the Chấm công tab (not saved until the approval).
+  // Any new import (GPS auto-sync, file upload) or review change makes a held
+  // preview stale: drop it so pending/approve are recomputed from live data.
+  const dataStamp = source.data
+    ? `${source.data.id}|${source.data.imports.map((item) => item.id).join(",")}|${source.data.rows.length}|${source.issueReviews.length}`
+    : "";
+  const [previewStamp, setPreviewStamp] = useState(dataStamp);
+  if (previewStamp !== dataStamp) {
+    setPreviewStamp(dataStamp);
+    if (previewRequest) setPreviewRequest(null);
+  }
   const activePreview = previewRequest && source.data && previewRequest.periodId === source.data.id ? previewRequest : null;
   const previewData = useMemo<BepBnPeriodData | null>(() => {
     if (!payrollData || !activePreview) return payrollData;

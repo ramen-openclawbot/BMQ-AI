@@ -225,6 +225,11 @@ export function describeDbError(error: unknown): string {
   const message = typeof raw.message === "string" ? raw.message : "";
 
   switch (code) {
+    case "40001":
+      if (message.includes("payroll_bn_attendance_data_changed")) {
+        return "Dữ liệu chấm công vừa thay đổi. Vui lòng tải lại và kiểm tra trước khi duyệt.";
+      }
+      return "Dữ liệu vừa thay đổi. Vui lòng tải lại và thử lại.";
     case "42501":
       return "Bạn không có quyền thực hiện thao tác này.";
     case "55006":
@@ -568,6 +573,22 @@ export async function importGpsAttendance(
   return mapGpsAttendanceImportResult(firstRow(data));
 }
 
+/**
+ * Fill missing GPS days (up to yesterday ICT) for one unapproved, unlocked
+ * period when an editor opens it. Returns the number of inserted rows; an
+ * approved/locked period returns 0 without writing.
+ */
+export async function syncGpsAttendanceForPeriod(
+  client: BepBnClient,
+  periodId: string,
+): Promise<number> {
+  const { data, error } = await client.rpc("payroll_bn_sync_gps_attendance_for_period", {
+    _period_id: periodId,
+  });
+  if (error) fail(error);
+  return toRowCount(firstRow(data)?.inserted_rows);
+}
+
 /** Read-only per-employee attendance vs published-schedule comparison. */
 export async function getPeriodScheduleSummary(
   client: BepBnClient,
@@ -872,11 +893,17 @@ export async function setAttendanceApproved(
   client: BepBnClient,
   periodId: string,
   approved: boolean,
+  knownImportedAt?: string | null,
 ): Promise<void> {
-  const { error } = await client.rpc("payroll_bn_set_attendance_approved", {
+  // When the caller supplies the newest import it loaded, use the guarded
+  // overload: the RPC rejects approval if a newer import appeared meanwhile.
+  const args: Record<string, unknown> = {
     _period_id: periodId,
     _approved: approved,
-  });
+  };
+  if (knownImportedAt !== undefined) args._known_imported_at = knownImportedAt;
+
+  const { error } = await client.rpc("payroll_bn_set_attendance_approved", args);
   if (error) fail(error);
 }
 

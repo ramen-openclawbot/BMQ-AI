@@ -31,6 +31,7 @@ import {
   setAttendanceApproved,
   setDeliveryUnitBase,
   setPeriodStandardDays,
+  syncGpsAttendanceForPeriod,
   upsertEmployee,
   upsertEmployeeContact,
   upsertEmployeeShift,
@@ -788,6 +789,53 @@ test("setAttendanceApproved forwards the period and the flag to the RPC", async 
   assert.deepEqual(args, { _period_id: "period-1", _approved: false });
 });
 
+test("setAttendanceApproved sends the loaded import marker when provided", async () => {
+  let args: Record<string, unknown> | undefined;
+  const client = createFakeClient({
+    rpc: {
+      payroll_bn_set_attendance_approved: (input) => {
+        args = input;
+        return { data: null, error: null };
+      },
+    },
+  });
+
+  await setAttendanceApproved(
+    client,
+    "period-1",
+    true,
+    "2026-12-10T05:10:00.000Z",
+  );
+  assert.deepEqual(args, {
+    _period_id: "period-1",
+    _approved: true,
+    _known_imported_at: "2026-12-10T05:10:00.000Z",
+  });
+
+  await setAttendanceApproved(client, "period-1", true, null);
+  assert.deepEqual(args, {
+    _period_id: "period-1",
+    _approved: true,
+    _known_imported_at: null,
+  });
+});
+
+test("setAttendanceApproved explains a stale-data rejection", async () => {
+  const client = createFakeClient({
+    rpc: {
+      payroll_bn_set_attendance_approved: () => ({
+        data: null,
+        error: { code: "40001", message: "payroll_bn_attendance_data_changed" },
+      }),
+    },
+  });
+
+  await assert.rejects(
+    () => setAttendanceApproved(client, "period-1", true, null),
+    /Dữ liệu chấm công vừa thay đổi\. Vui lòng tải lại và kiểm tra trước khi duyệt\./,
+  );
+});
+
 test("setPeriodStandardDays updates only an open period with the chosen days", async () => {
   let payload: unknown;
   let filters: [string, unknown][] = [];
@@ -1315,6 +1363,59 @@ test("importGpsAttendance turns locked and bad-range errors into Vietnamese mess
   await assert.rejects(
     () => previewGpsAttendance(invalid, "period-1", "2026-11-10", "2026-11-01"),
     /Khoảng ngày lấy chấm công GPS không hợp lệ hoặc nằm ngoài kỳ lương\./,
+  );
+});
+
+test("syncGpsAttendanceForPeriod calls the on-open RPC with only the period id", async () => {
+  const calls: { table: string; op: string }[] = [];
+  const client = createFakeClient({
+    calls,
+    rpc: {
+      payroll_bn_sync_gps_attendance_for_period: (args) => {
+        assert.equal(args?._period_id, "period-1");
+        assert.deepEqual(Object.keys(args ?? {}), ["_period_id"]);
+        return {
+          data: {
+            import_id: "import-gps",
+            inserted_rows: 3,
+            skipped_existing: 1,
+            already_imported: false,
+            skipped_codes: [],
+          },
+          error: null,
+        };
+      },
+    },
+  });
+
+  assert.equal(await syncGpsAttendanceForPeriod(client, "period-1"), 3);
+  assert.deepEqual(calls, [
+    { table: "rpc:payroll_bn_sync_gps_attendance_for_period", op: "rpc" },
+  ]);
+});
+
+test("syncGpsAttendanceForPeriod treats approved/locked skips as zero and surfaces errors", async () => {
+  const approved = createFakeClient({
+    rpc: {
+      payroll_bn_sync_gps_attendance_for_period: () => ({
+        data: { skipped: "approved" },
+        error: null,
+      }),
+    },
+  });
+  assert.equal(await syncGpsAttendanceForPeriod(approved, "period-1"), 0);
+
+  const denied = createFakeClient({
+    rpc: {
+      payroll_bn_sync_gps_attendance_for_period: () => ({
+        data: null,
+        error: { code: "42501", message: "insufficient_privilege: payroll edit required" },
+      }),
+    },
+  });
+  await assert.rejects(
+    () => syncGpsAttendanceForPeriod(denied, "period-1"),
+    /Bạn không có quyền thực hiện thao tác này\./,
   );
 });
 

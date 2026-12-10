@@ -4,8 +4,10 @@
 // with the QA fixture without touching the panel. Reads and writes go through
 // src/lib/payroll-bn/db-client.ts; every write invalidates the related queries.
 
+import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/contexts/AuthContext";
 import {
   addAdjustment,
   createPeriod,
@@ -26,6 +28,7 @@ import {
   publishPayslips as publishPayslipsRpc,
   setAttendanceApproved,
   setPeriodStandardDays,
+  syncGpsAttendanceForPeriod,
   upsertEmployee,
   upsertEmployeeContact,
   upsertEmployeeShift,
@@ -66,6 +69,8 @@ const contactsQueryKey = ["payroll-bn", "contacts"] as const;
 const shiftsQueryKey = ["payroll-bn", "employee-shifts"] as const;
 const publishedCountQueryKey = (periodId: string) =>
   ["payroll-bn", "published-count", periodId] as const;
+// Must match GpsAttendanceImport.tsx's local summary key.
+const SCHEDULE_SUMMARY_QUERY_KEY = "payroll-bn-schedule-summary";
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
@@ -79,9 +84,14 @@ interface PreviousPayroll {
 
 export const useBepBnData: UseBepBnData = (periodId) => {
   const queryClient = useQueryClient();
+  const { canEditModule } = useAuth();
   // The generated Database type does not know the payroll_bn_* tables yet, so
   // the real client is cast once into the local shape used by db-client.
   const client = supabase as unknown as BepBnClient;
+  // Periods already synced on this page session (do not retry on every refetch).
+  const gpsSyncedPeriodsRef = useRef<Set<string>>(new Set());
+  // Periods whose GPS sync is still running; approve/lock must not race it.
+  const gpsSyncPendingRef = useRef<Set<string>>(new Set());
 
   const periodsQuery = useQuery({
     queryKey: PERIODS_QUERY_KEY,
@@ -115,6 +125,46 @@ export const useBepBnData: UseBepBnData = (periodId) => {
     staleTime: 15_000,
     retry: 1,
   });
+
+  const periodData = dataQuery.data;
+
+  // When an editor opens a draft period whose attendance is not approved yet,
+  // fill the GPS days that are still missing (up to yesterday ICT). Once per
+  // period per page session; failures only warn and never block the page.
+  useEffect(() => {
+    if (!periodId || !periodData || !canEditModule("payroll")) return;
+    if (periodData.period.status !== "draft" || periodData.attendanceApprovedAt !== null) return;
+    if (gpsSyncedPeriodsRef.current.has(periodId)) return;
+
+    const syncedPeriodId = periodId;
+    gpsSyncedPeriodsRef.current.add(syncedPeriodId);
+    gpsSyncPendingRef.current.add(syncedPeriodId);
+    void (async () => {
+      try {
+        const insertedRows = await syncGpsAttendanceForPeriod(client, syncedPeriodId);
+        if (insertedRows > 0) {
+          // Invalidate the period that actually received rows, even if the
+          // user has switched to another period while the RPC was running.
+          // The schedule card has its own query key and must refresh too.
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: periodQueryKey(syncedPeriodId),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: [SCHEDULE_SUMMARY_QUERY_KEY, syncedPeriodId],
+            }),
+            queryClient.invalidateQueries({
+              queryKey: ["payroll-bn", "issue-reviews", syncedPeriodId],
+            }),
+          ]);
+        }
+      } catch (error) {
+        console.warn("[useBepBnData] GPS attendance auto-sync failed", error);
+      } finally {
+        gpsSyncPendingRef.current.delete(syncedPeriodId);
+      }
+    })();
+  }, [canEditModule, client, periodData, periodId, queryClient]);
 
   const previousEmployeesQuery = useQuery({
     queryKey: previousEmployeesQueryKey(periodId ?? "none"),
@@ -190,6 +240,8 @@ export const useBepBnData: UseBepBnData = (periodId) => {
 
   const invalidatePeriod = (id: string) => {
     void queryClient.invalidateQueries({ queryKey: ["payroll-bn", "period", id] });
+    // Imports can delete reviews server-side (replaced GPS/blank rows).
+    void queryClient.invalidateQueries({ queryKey: ["payroll-bn", "issue-reviews", id] });
   };
   const invalidatePeriods = () => {
     void queryClient.invalidateQueries({ queryKey: ["payroll-bn", "periods"] });
@@ -211,6 +263,23 @@ export const useBepBnData: UseBepBnData = (periodId) => {
   };
   const invalidatePublishedCount = (id: string) => {
     void queryClient.invalidateQueries({ queryKey: ["payroll-bn", "published-count", id] });
+  };
+
+  /**
+   * Newest import timestamp the editor currently sees for a period. The
+   * approve RPC compares it with the stored imports and rejects when a sync
+   * added rows after the page loaded.
+   */
+  const latestKnownImportAt = async (id: string): Promise<string | null> => {
+    const loaded = periodData?.id === id ? periodData : await loadPeriodData(client, id);
+    if (!loaded) return null;
+    let latest: string | null = null;
+    for (const item of loaded.imports) {
+      const parsed = Date.parse(item.importedAt);
+      if (!Number.isFinite(parsed)) continue;
+      if (latest === null || parsed > Date.parse(latest)) latest = item.importedAt;
+    }
+    return latest ?? "1970-01-01T00:00:00.000Z";
   };
 
   /**
@@ -319,9 +388,25 @@ export const useBepBnData: UseBepBnData = (periodId) => {
   });
 
   const approveMutation = useMutation({
-    mutationFn: (variables: { periodId: string; approved: boolean }) =>
-      setAttendanceApproved(client, variables.periodId, variables.approved),
+    mutationFn: async (variables: { periodId: string; approved: boolean }) => {
+      if (variables.approved && gpsSyncPendingRef.current.has(variables.periodId)) {
+        throw new Error(
+          "Đang đồng bộ chấm công GPS. Vui lòng đợi hoàn tất, tải lại và kiểm tra trước khi duyệt.",
+        );
+      }
+      const knownImportedAt = variables.approved
+        ? await latestKnownImportAt(variables.periodId)
+        : undefined;
+      await setAttendanceApproved(
+        client,
+        variables.periodId,
+        variables.approved,
+        knownImportedAt,
+      );
+    },
     onSuccess: (_result, variables) => invalidatePeriod(variables.periodId),
+    // A stale-data rejection must reload the period so the next try is current.
+    onError: (_error, variables) => invalidatePeriod(variables.periodId),
   });
 
   const standardDaysMutation = useMutation({
@@ -340,6 +425,11 @@ export const useBepBnData: UseBepBnData = (periodId) => {
 
   const lockMutation = useMutation({
     mutationFn: async (id: string) => {
+      if (gpsSyncPendingRef.current.has(id)) {
+        throw new Error(
+          "Đang đồng bộ chấm công GPS. Vui lòng đợi hoàn tất, tải lại và kiểm tra trước khi chốt.",
+        );
+      }
       await lockPeriod(client, id);
       // Publishing is the second half of the lock. The lock already stands even
       // when publishing fails, so the publish error is surfaced to the caller
