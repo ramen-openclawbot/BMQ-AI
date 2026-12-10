@@ -290,3 +290,130 @@ export interface FinancePnlAccrual {
   below_ebitda?: { line_code: string; label: string; amount: number; source: string; is_estimate: boolean; note?: string }[];
   flags: { code: string; detail_en: string; amount?: number }[];
 }
+
+// ---------------------------------------------------------------------------
+// Bank-statement reconciliation (RPC JSON mirrors the snake_case server shape)
+// ---------------------------------------------------------------------------
+
+export type FinanceBankMatchStatus = "unmatched" | "matched" | "ignored" | "ambiguous";
+
+export type FinanceBankMatchKind =
+  | "payment"
+  | "salary_payout_line"
+  | "cash_fund_topup"
+  | "manual_note";
+
+export interface FinanceBankStatementSummaryRow {
+  id: string;
+  file_name: string;
+  account_no: string | null;
+  period_from: string | null;
+  period_to: string | null;
+  opening_balance: number | null;
+  closing_balance: number | null;
+  imported_at: string;
+}
+
+export interface FinanceBankReconciliationSummary {
+  from: string;
+  to: string;
+  statements: FinanceBankStatementSummaryRow[];
+  debit_total: number;
+  credit_total: number;
+  debit_count: number;
+  credit_count: number;
+  credits_truncated: boolean;
+  matched_count: number;
+  matched_amount: number;
+  matched_truncated: boolean;
+  unmatched_count: number;
+  unmatched_truncated: boolean;
+  unmatched_amount: number;
+  ambiguous_count: number;
+  ignored_count: number;
+  coverage_from: string | null;
+  coverage_to: string | null;
+}
+
+export interface FinanceBankUnmatchedDebitRow {
+  id: string;
+  statement_id: string;
+  line_no: number;
+  txn_date: string;
+  amount: number;
+  description: string;
+  reference: string | null;
+  counterparty: string | null;
+  balance: number | null;
+  match_status: FinanceBankMatchStatus;
+  match_reason: string | null;
+  manually_unmatched?: boolean;
+}
+
+export interface FinanceBankAppPaymentRow {
+  id: string;
+  payment_number: string;
+  payment_date: string;
+  amount: number;
+  supplier_name: string | null;
+  reference_number: string | null;
+  payment_request_numbers: string[];
+}
+
+export interface FinanceBankSuspectedDoublePaymentLine {
+  line_id?: string;
+  payment_id?: string;
+  payment_number?: string;
+  txn_date: string;
+  amount: number;
+  description?: string | null;
+  counterparty?: string | null;
+}
+
+export interface FinanceBankSuspectedDoublePayment {
+  kind: "same_amount_counterparty" | "same_payment_request";
+  count: number;
+  lines: FinanceBankSuspectedDoublePaymentLine[];
+  amount?: number;
+  group_key?: string;
+  first_date?: string;
+  last_date?: string;
+  payment_request_id?: string;
+  payment_request_number?: string | null;
+  total_paid?: number;
+  request_total?: number | null;
+}
+
+export interface FinanceBankCreditRow {
+  id: string;
+  txn_date: string;
+  amount: number;
+  description: string;
+  counterparty: string | null;
+  reference: string | null;
+}
+
+export interface FinanceBankMatchedRow {
+  id: string;
+  txn_date: string;
+  amount: number;
+  description: string;
+  counterparty: string | null;
+  match_kind: FinanceBankMatchKind | null;
+  ref_number: string | null;
+  match_confidence: number | null;
+  match_reason: string | null;
+  match_status: FinanceBankMatchStatus;
+  matched_at: string | null;
+  note: string | null;
+  manually_unmatched?: boolean;
+}
+
+export interface FinanceBankReconciliation {
+  summary: FinanceBankReconciliationSummary;
+  unmatched_debits: FinanceBankUnmatchedDebitRow[];
+  app_payments_not_in_bank: FinanceBankAppPaymentRow[];
+  suspected_double_payments: FinanceBankSuspectedDoublePayment[];
+  credits: FinanceBankCreditRow[];
+  matched: FinanceBankMatchedRow[];
+}

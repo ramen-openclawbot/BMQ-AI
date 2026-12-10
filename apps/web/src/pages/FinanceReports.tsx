@@ -27,22 +27,25 @@ import type {
   FinanceVarianceLine,
 } from "@/lib/finance/types";
 import { cn } from "@/lib/utils";
+import { BankView } from "@/components/finance/BankView";
 import "@/styles/bmq-finance.css";
 
 /**
  * Finance — English-only management reporting built on the finance_* RPCs
- * (migration 20261102450000). Read-only: nothing here writes to the ledger.
+ * (migration 20261102450000). Nothing here writes to the ledger; the Bank tab
+ * only writes its own statement tables.
  * Amounts are stored in VND and shown in USD: each month at its own average
  * Vietcombank transfer rate (finance_fx_monthly, migration 20261102630000).
  */
 
-type View = "pnl" | "accrual" | "variance" | "payables" | "accruals" | "close";
+type View = "pnl" | "accrual" | "variance" | "payables" | "accruals" | "bank" | "close";
 
 const VIEWS: { id: Exclude<View, "accrual">; label: string }[] = [
   { id: "pnl", label: "P&L" },
   { id: "variance", label: "Variance" },
   { id: "payables", label: "Payables" },
   { id: "accruals", label: "Accruals" },
+  { id: "bank", label: "Bank" },
   { id: "close", label: "Close" },
 ];
 
@@ -169,6 +172,7 @@ export default function FinanceReports() {
             {view === "variance" && <VarianceView month={month} />}
             {view === "payables" && <PayablesView month={month} />}
             {view === "accruals" && <AccrualsView month={month} />}
+            {view === "bank" && <BankView month={month} usd={U} onMonth={(next) => set({ month: next })} />}
             {view === "close" && <CloseView month={month} query={close} />}
           </QueryState>
         </div>
