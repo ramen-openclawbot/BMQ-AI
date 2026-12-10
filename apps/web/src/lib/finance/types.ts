@@ -417,3 +417,130 @@ export interface FinanceBankReconciliation {
   credits: FinanceBankCreditRow[];
   matched: FinanceBankMatchedRow[];
 }
+
+// ---------------------------------------------------------------------------
+// Dealer receipts and receivables (RPC JSON mirrors the snake_case server shape)
+// ---------------------------------------------------------------------------
+
+export type FinanceDealerReceiptSource = "bank" | "cash";
+
+export type FinanceDealerReceiptStatus = "assigned" | "not_dealer" | "void";
+
+export interface FinanceDealerReceipt {
+  id: string;
+  source: FinanceDealerReceiptSource;
+  line_id: string | null;
+  customer_id: string | null;
+  status: FinanceDealerReceiptStatus;
+  amount: number;
+  received_date: string;
+  match_reason: string | null;
+  auto: boolean;
+  note: string | null;
+  idempotency_key?: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FinanceDealerReceivableRow {
+  customer_id: string;
+  customer_name: string;
+  start_date: string;
+  opening_balance: number;
+  sales: number;
+  received: number;
+  balance: number;
+  has_opening: boolean;
+  opening_pending: boolean;
+  opening_pending_amount: number;
+  opening_pending_start_date: string | null;
+  last_received_date: string | null;
+}
+
+export interface FinanceDealerStatementAccount {
+  account_no: string;
+  through: string;
+}
+
+export interface FinanceDealerReceivableTotals {
+  dealer_count: number;
+  opening: number;
+  sales: number;
+  received: number;
+  balance: number;
+  without_opening: number;
+}
+
+export type FinanceDealerSuggestionReason = "name" | "amount";
+
+export interface FinanceDealerSuggestion {
+  customer_id: string;
+  customer_name: string;
+  reason: FinanceDealerSuggestionReason;
+}
+
+export interface FinanceDealerKeyPreviewLine {
+  line_id: string;
+  txn_date: string;
+  amount: number;
+  description: string;
+  counterparty: string | null;
+}
+
+export interface FinanceDealerKeyPreview {
+  ok: boolean;
+  key: string;
+  matching_lines: number;
+  sample_lines: FinanceDealerKeyPreviewLine[];
+}
+
+export interface FinanceDealerToAssignRow {
+  id: string;
+  line_id: string;
+  txn_date: string;
+  amount: number;
+  description: string;
+  counterparty: string | null;
+  reference: string | null;
+  suggestions: FinanceDealerSuggestion[];
+}
+
+export interface FinanceDealerRecentReceipt {
+  id: string;
+  line_id: string | null;
+  customer_id: string | null;
+  customer_name: string | null;
+  source: FinanceDealerReceiptSource;
+  status: FinanceDealerReceiptStatus;
+  amount: number;
+  received_date: string;
+  match_reason: string | null;
+  reason: string | null;
+  auto: boolean;
+  note: string | null;
+  created_at: string;
+}
+
+export interface FinanceDealerPicker {
+  id: string;
+  name: string;
+}
+
+export interface FinanceDealerReceivables {
+  as_of: string;
+  effective_as_of: string;
+  statement_from: string | null;
+  statement_through: string | null;
+  statement_accounts: FinanceDealerStatementAccount[];
+  receivables: FinanceDealerReceivableRow[];
+  totals: FinanceDealerReceivableTotals;
+  unattributed_sales: number;
+  to_assign: FinanceDealerToAssignRow[];
+  to_assign_truncated: boolean;
+  recent_receipts: FinanceDealerRecentReceipt[];
+  recent_receipts_truncated: boolean;
+  cash_after_statement: number;
+  cash_after_statement_count: number;
+  dealers: FinanceDealerPicker[];
+}

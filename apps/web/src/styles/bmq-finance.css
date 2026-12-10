@@ -912,3 +912,91 @@ html.bmq-d3 .fin-panel-h h2 { font-weight: 400; }
   .fin-tab { gap: 3px; padding: 0 3px; font-size: 13px; }
   .fin-tab-count { min-width: 16px; padding: 0 4px; }
 }
+
+/* ----------------------------------------------------------- dealer money */
+.fin-bank-sides {
+  display: inline-flex;
+  align-self: flex-start;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--d3-panel, #e4e4e1);
+}
+.fin-bank-sides button {
+  min-height: 40px;
+  min-width: 112px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--d3-ink-2, #4a4a4a);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.fin-bank-sides button[aria-pressed="true"] { background: var(--d3-ink, #272727); color: #fff; }
+.fin-dealer-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  padding: 11px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.fin-dealer-row .fin-bank-what { grid-column: 1; grid-row: auto; }
+.fin-dealer-row .fin-bank-amount { grid-column: 2; grid-row: auto; }
+.fin-dealer-row .fin-bank-amount b.fin-tone-bad { color: var(--fin-bad); }
+.fin-dealer-warn { margin-bottom: 8px; }
+.fin-dealer-more { justify-content: center; width: 100%; margin-top: 8px; }
+.fin-dealer-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 0 12px 64px; }
+.fin-dealer-chip {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 100%;
+  padding: 6px 14px;
+  border: 1px solid var(--d3-line-2, #d6d6d3);
+  border-radius: 14px;
+  background: var(--d3-white, #fdfdfc);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.fin-dealer-chip small { font-size: 11px; color: var(--d3-dim, #6b6b69); }
+.fin-dealer-field { display: grid; gap: 4px; min-width: 0; }
+.fin-dealer-field > span { font-size: 12px; color: var(--d3-dim, #6b6b69); }
+.fin-dealer-field input, .fin-dealer-field select {
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--d3-line-2, #d6d6d3);
+  border-radius: 12px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+}
+.fin-dealer-field input[type="date"] { -webkit-appearance: none; appearance: none; display: block; }
+.fin-dealer-check { display: flex; align-items: center; gap: 10px; min-height: 32px; }
+.fin-dealer-check input { width: 18px; height: 18px; accent-color: var(--d3-ink, #272727); }
+.fin-dealer-forms { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
+.fin-dealer-forms form { display: grid; gap: 10px; min-width: 0; }
+.fin-dealer-forms form > b { font-weight: 600; }
+
+@media (max-width: 760px) {
+  .fin-bank-sides { align-self: stretch; }
+  .fin-bank-sides button { flex: 1; }
+  .fin-dealer-chips { padding-left: 0; }
+  .fin-dealer-forms { grid-template-columns: minmax(0, 1fr); }
+}

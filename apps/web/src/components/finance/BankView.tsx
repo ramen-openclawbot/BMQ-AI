@@ -1,6 +1,8 @@
 import { useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, RotateCw, Upload, XCircle } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
 
+import { DealerView } from "@/components/finance/DealerView";
 import { useBankLineCandidates, useBankReconciliation, useImportBankStatement, useSetBankMatch } from "@/hooks/useFinance";
 import { parseBankStatementRows, type ParsedBankStatement } from "@/lib/finance/bank-statement";
 import { monthEnd, monthStart, toMonthKey } from "@/lib/finance/format";
@@ -73,13 +75,21 @@ function errorText(error: unknown): string {
 }
 
 export function BankView({ month, usd, onMonth }: Props) {
+  const [params, setParams] = useSearchParams();
+  const side = params.get("side") === "dealers" ? "dealers" : "statement";
+  const show = (next: "statement" | "dealers") => {
+    const query = new URLSearchParams(params);
+    if (next === "dealers") query.set("side", next);
+    else query.delete("side");
+    setParams(query, { replace: true });
+  };
   const query = useBankReconciliation(monthStart(month), monthEnd(month));
   const importer = useImportBankStatement();
   const input = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [reading, setReading] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const [done, setDone] = useState<{ text: string; month: string } | null>(null);
+  const [done, setDone] = useState<{ text: string; month: string; warning?: string | null } | null>(null);
 
   const pick = async (file: File | undefined) => {
     if (!file) return;
@@ -106,8 +116,10 @@ export function BankView({ month, usd, onMonth }: Props) {
           const parts = ((result as { chunks?: unknown[] })?.chunks ?? [result]) as Array<Record<string, unknown>>;
           const sum = (key: string) => parts.reduce((total, part) => total + Number(part?.[key] ?? 0), 0);
           const target = toMonthKey(preview.parsed.periodTo ?? monthStart(month));
+          const warning = (result as { assignment_warning?: string | null })?.assignment_warning;
           setDone({
             month: target,
+            warning: warning ? "The statement was saved, but dealer transfers weren't matched automatically. Assign them under Dealers." : null,
             text: parts.every((part) => part?.duplicate_file)
               ? "This file was already imported. Nothing was added."
               : `Imported ${lineCount(sum("inserted"))}${sum("duplicates") ? `, skipped ${sum("duplicates")} already on file` : ""}.`,
@@ -122,8 +134,25 @@ export function BankView({ month, usd, onMonth }: Props) {
   const data = query.data;
   const hasLines = Boolean(data && (data.summary.debit_count || data.summary.credit_count));
 
+  const switcher = (
+    <div className="fin-bank-sides" role="group" aria-label="Bank sections">
+      <button type="button" className="fin-press" aria-pressed={side === "statement"} onClick={() => show("statement")}>Statement</button>
+      <button type="button" className="fin-press" aria-pressed={side === "dealers"} onClick={() => show("dealers")}>Dealers</button>
+    </div>
+  );
+
+  if (side === "dealers") {
+    return (
+      <div className="fin-bank">
+        {switcher}
+        <DealerView month={month} usd={usd} />
+      </div>
+    );
+  }
+
   return (
     <div className="fin-bank">
+      {switcher}
       <section className="fin-panel">
         <div className="fin-panel-h">
           <div>
@@ -159,6 +188,10 @@ export function BankView({ month, usd, onMonth }: Props) {
               <button type="button" className="fin-btn fin-press" onClick={() => onMonth(done.month)}>Open {monthName(done.month)}</button>
             ) : null}
           </div>
+        ) : null}
+
+        {done?.warning ? (
+          <div className="fin-bank-msg is-warn" role="status"><AlertTriangle aria-hidden /><p>{done.warning}</p></div>
         ) : null}
 
         {preview ? <PreviewCard preview={preview} busy={importer.isPending} onCancel={() => setPreview(null)} onImport={confirm} /> : null}

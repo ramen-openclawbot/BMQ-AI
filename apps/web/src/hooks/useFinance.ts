@@ -8,6 +8,8 @@ import type {
   FinanceBankMatchKind,
   FinanceBankReconciliation,
   FinanceCloseChecklist,
+  FinanceDealerKeyPreview,
+  FinanceDealerReceivables,
   FinanceFxMonth,
   FinancePnl,
   FinanceManualAdjustment,
@@ -239,70 +241,119 @@ export function useImportBankStatement() {
       const chunks = splitIntoChunks(input.parsed.lines, BANK_IMPORT_CHUNK_SIZE);
       if (chunks.length === 0) throw new Error("Bank statement has no lines");
       const results: unknown[] = [];
+      let importedFrom: string | undefined;
+      let importedTo: string | undefined;
+      let assignmentWarning: string | null = null;
+
+      const runDealerAutoAssign = async () => {
+        if (!importedFrom || !importedTo) return;
+        try {
+          const { error } = await rpc("finance_dealer_auto_assign", {
+            p_from: importedFrom,
+            p_to: importedTo,
+          });
+          if (error) {
+            const message =
+              typeof error === "object" && error !== null && "message" in error
+                ? String((error as { message: unknown }).message)
+                : String(error);
+            assignmentWarning = `Dealer auto-assignment failed: ${message}`;
+            console.warn("finance_dealer_auto_assign failed", error);
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          assignmentWarning = `Dealer auto-assignment failed: ${message}`;
+          console.warn("finance_dealer_auto_assign failed", error);
+        }
+      };
+
+      const withAssignmentWarning = (result: unknown) => {
+        if (result && typeof result === "object" && !Array.isArray(result)) {
+          return { ...result, assignment_warning: assignmentWarning };
+        }
+        return { ok: true, result, assignment_warning: assignmentWarning };
+      };
 
       // The RPC caps one request at 5000 lines. A larger export is imported as
       // deterministic chunks with derived SHA-256 keys, so re-importing the
       // same file still hits the duplicate-file path and line fingerprints
       // keep overlapping files deduplicated across chunks.
-      for (let index = 0; index < chunks.length; index += 1) {
-        const chunk = chunks[index];
-        const chunkDates = chunk.map((line) => line.txnDate).sort();
-        const chunkSha =
-          chunks.length === 1
-            ? input.fileSha256
-            : await sha256Hex(`${input.fileSha256}:${index}`);
-        const chunkName =
-          chunks.length === 1
-            ? input.fileName
-            : `${input.fileName} [${index + 1}/${chunks.length}]`;
+      try {
+        for (let index = 0; index < chunks.length; index += 1) {
+          const chunk = chunks[index];
+          const chunkDates = chunk.map((line) => line.txnDate).sort();
+          const chunkSha =
+            chunks.length === 1
+              ? input.fileSha256
+              : await sha256Hex(`${input.fileSha256}:${index}`);
+          const chunkName =
+            chunks.length === 1
+              ? input.fileName
+              : `${input.fileName} [${index + 1}/${chunks.length}]`;
 
-        const { data, error } = await rpc("finance_bank_import_statement", {
-          p_meta: {
-            file_name: chunkName,
-            file_sha256: chunkSha,
-            account_no: input.parsed.accountNo,
-            bank_hint: input.parsed.bankHint,
-            period_from: chunkDates[0] ?? input.parsed.periodFrom,
-            period_to: chunkDates[chunkDates.length - 1] ?? input.parsed.periodTo,
-            opening_balance:
-              chunks.length === 1 || index === 0
-                ? input.parsed.openingBalance
-                : null,
-            closing_balance:
-              chunks.length === 1 || index === chunks.length - 1
-                ? input.parsed.closingBalance
-                : null,
-          },
-          p_lines: chunk.map((line) => ({
-            lineNo: line.lineNo,
-            txnDate: line.txnDate,
-            direction: line.direction,
-            amount: line.amount,
-            description: line.description,
-            reference: line.reference,
-            counterparty: line.counterparty,
-            balance: line.balance,
-            fingerprint: line.fingerprint,
-          })),
-        });
-        if (error) {
-          const message =
-            typeof error === "object" && error !== null && "message" in error
-              ? String((error as { message: unknown }).message)
-              : String(error);
-          throw new Error(
-            `Bank statement chunk ${index + 1}/${chunks.length} failed after ${index} chunk(s) were imported: ${message}`,
-          );
+          const { data, error } = await rpc("finance_bank_import_statement", {
+            p_meta: {
+              file_name: chunkName,
+              file_sha256: chunkSha,
+              account_no: input.parsed.accountNo,
+              bank_hint: input.parsed.bankHint,
+              period_from: chunkDates[0] ?? input.parsed.periodFrom,
+              period_to:
+                chunkDates[chunkDates.length - 1] ?? input.parsed.periodTo,
+              opening_balance:
+                chunks.length === 1 || index === 0
+                  ? input.parsed.openingBalance
+                  : null,
+              closing_balance:
+                chunks.length === 1 || index === chunks.length - 1
+                  ? input.parsed.closingBalance
+                  : null,
+            },
+            p_lines: chunk.map((line) => ({
+              lineNo: line.lineNo,
+              txnDate: line.txnDate,
+              direction: line.direction,
+              amount: line.amount,
+              description: line.description,
+              reference: line.reference,
+              counterparty: line.counterparty,
+              balance: line.balance,
+              fingerprint: line.fingerprint,
+            })),
+          });
+          if (error) {
+            const message =
+              typeof error === "object" && error !== null && "message" in error
+                ? String((error as { message: unknown }).message)
+                : String(error);
+            throw new Error(
+              `Bank statement chunk ${index + 1}/${chunks.length} failed after ${index} chunk(s) were imported: ${message}`,
+            );
+          }
+          results.push(data);
+
+          const lo = chunkDates[0] ?? input.parsed.periodFrom;
+          const hi =
+            chunkDates[chunkDates.length - 1] ?? input.parsed.periodTo;
+          if (lo && (!importedFrom || lo < importedFrom)) importedFrom = lo;
+          if (hi && (!importedTo || hi > importedTo)) importedTo = hi;
         }
-        results.push(data);
+      } catch (error) {
+        // Chunks commit one by one. Auto-assign what was imported before the
+        // failed chunk, then preserve the original import error.
+        await runDealerAutoAssign();
+        throw error;
       }
 
-      if (results.length === 1) return results[0];
+      await runDealerAutoAssign();
+
+      if (results.length === 1) return withAssignmentWarning(results[0]);
       return {
         ok: true,
         chunked: true,
         chunk_count: results.length,
         chunks: results,
+        assignment_warning: assignmentWarning,
       };
     },
     // Chunks commit one at a time, so invalidate even when a later chunk fails.
@@ -355,5 +406,157 @@ export function useBankLineCandidates(lineId: string | null) {
       if (error) throw error;
       return (data ?? []) as BankLineCandidate[];
     },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Dealer receipts and receivables
+// ---------------------------------------------------------------------------
+
+export function useDealerReceivables(asOf: string | null | undefined) {
+  return useQuery({
+    queryKey: [FINANCE_QUERY_KEY, "dealer-receivables", asOf],
+    enabled: Boolean(asOf),
+    queryFn: async (): Promise<FinanceDealerReceivables> => {
+      if (!asOf) throw new Error("finance_dealer_receivables requires an as-of date");
+      const { data, error } = await rpc("finance_dealer_receivables", { p_as_of: asOf });
+      if (error) throw error;
+      return data as FinanceDealerReceivables;
+    },
+  });
+}
+
+export type AssignDealerCreditInput = {
+  lineId: string;
+  action: "assign" | "not_dealer" | "undo";
+  customerId?: string | null;
+  rememberKey?: string | null;
+};
+
+export function useDealerAssignCredit() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: AssignDealerCreditInput) => {
+      const { data, error } = await rpc("finance_dealer_assign_credit", {
+        p_line_id: input.lineId,
+        p_action: input.action,
+        p_customer_id: input.customerId ?? null,
+        p_remember_key: input.rememberKey ?? null,
+      });
+      if (error) throw error;
+      return data;
+    },
+    onSuccess: () => client.invalidateQueries({ queryKey: [FINANCE_QUERY_KEY] }),
+  });
+}
+
+export function useDealerKeyPreview(
+  key: string | null | undefined,
+  customerId?: string | null,
+  lineId?: string | null,
+) {
+  return useQuery({
+    queryKey: [FINANCE_QUERY_KEY, "dealer-key-preview", key, customerId ?? null, lineId ?? null],
+    enabled: Boolean(key && key.trim().length >= 6),
+    queryFn: async (): Promise<FinanceDealerKeyPreview> => {
+      if (!key) throw new Error("finance_dealer_key_preview requires a key");
+      const { data, error } = await rpc("finance_dealer_key_preview", {
+        p_key: key,
+        p_customer_id: customerId ?? null,
+        p_line_id: lineId ?? null,
+      });
+      if (error) throw error;
+      return data as FinanceDealerKeyPreview;
+    },
+  });
+}
+
+export type RecordDealerCashInput = {
+  customerId: string;
+  date: string;
+  amount: number;
+  note?: string | null;
+  idempotencyKey: string;
+};
+
+export function useDealerRecordCash() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: RecordDealerCashInput) => {
+      const { data, error } = await rpc("finance_dealer_record_cash", {
+        p_customer_id: input.customerId,
+        p_date: input.date,
+        p_amount: input.amount,
+        p_note: input.note ?? null,
+        p_idempotency_key: input.idempotencyKey,
+      });
+      if (error) throw error;
+      return data;
+    },
+    onSuccess: () => client.invalidateQueries({ queryKey: [FINANCE_QUERY_KEY] }),
+  });
+}
+
+export type VoidDealerCashInput = {
+  receiptId: string;
+  reason: string;
+};
+
+export function useDealerVoidCash() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: VoidDealerCashInput) => {
+      const { data, error } = await rpc("finance_dealer_void_cash", {
+        p_id: input.receiptId,
+        p_reason: input.reason,
+      });
+      if (error) throw error;
+      return data;
+    },
+    onSuccess: () => client.invalidateQueries({ queryKey: [FINANCE_QUERY_KEY] }),
+  });
+}
+
+export type SetDealerOpeningInput = {
+  customerId: string;
+  startDate: string;
+  amount: number;
+  note?: string | null;
+};
+
+export function useDealerSetOpening() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: SetDealerOpeningInput) => {
+      const { data, error } = await rpc("finance_dealer_set_opening", {
+        p_customer_id: input.customerId,
+        p_start_date: input.startDate,
+        p_amount: input.amount,
+        p_note: input.note ?? null,
+      });
+      if (error) throw error;
+      return data;
+    },
+    onSuccess: () => client.invalidateQueries({ queryKey: [FINANCE_QUERY_KEY] }),
+  });
+}
+
+export type DealerAutoAssignInput = {
+  from: string;
+  to: string;
+};
+
+export function useDealerAutoAssign() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: DealerAutoAssignInput) => {
+      const { data, error } = await rpc("finance_dealer_auto_assign", {
+        p_from: input.from,
+        p_to: input.to,
+      });
+      if (error) throw error;
+      return data;
+    },
+    onSuccess: () => client.invalidateQueries({ queryKey: [FINANCE_QUERY_KEY] }),
   });
 }
