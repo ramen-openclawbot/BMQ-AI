@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ChevronDown, Database, FileSpreadsheet, Loader2, PencilLine, Plus, Search, SlidersHorizontal } from "lucide-react";
+import { ArrowLeft, ChevronDown, Database, Download, FileSpreadsheet, Loader2, PencilLine, Plus, Search, SlidersHorizontal } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,7 @@ import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { LoadingState } from "@/components/ui/loading";
 import { fetchAllRevenueLines } from "@/lib/revenue-ledger";
+import { downloadRevenueLedgerWorkbook } from "@/lib/revenue-ledger-export";
 import { buildHistoricalParentMap, previousRevenuePeriod, resolveCustomerRollup } from "@/lib/revenue-customer-rollup";
 
 const vnd = (v: number) => new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND", maximumFractionDigits: 0 }).format(v || 0);
@@ -543,6 +544,27 @@ export default function RevenueSourceDetail() {
     else rows.sort((a, b) => nameOf(a).localeCompare(nameOf(b), "vi") || displayNetRevenue(b).net - displayNetRevenue(a).net);
     return rows;
   }, [filtered, ledgerSort]);
+  const exportExcel = () => {
+                const fileName = downloadRevenueLedgerWorkbook({
+                  rows: sortedLedgerRows,
+                  filters: {
+                    period,
+                    dateFrom: dateFrom || undefined,
+                    dateTo: dateTo || undefined,
+                    revenueDate: revenueDate || undefined,
+                    channel: channel || undefined,
+                    customerLabel: customerKey && sortedLedgerRows[0]
+                      ? String(asRecord(sortedLedgerRows[0].raw_payload).parent_customer_name || sortedLedgerRows[0].customer_name || "")
+                      : undefined,
+                    review: review || undefined,
+                    scope: scope || undefined,
+                    sourceDocumentId: sourceDocumentId || undefined,
+                    q,
+                    sort: ledgerSort,
+                  },
+                });
+                toast({ title: "Đã xuất Excel", description: `${fileName} · ${sortedLedgerRows.length} dòng` });
+  };
   const paginatedLedgerRows = sortedLedgerRows.slice(
     (ledgerRowsPageSafe - 1) * REVENUE_ROWS_PAGE_SIZE,
     ledgerRowsPageSafe * REVENUE_ROWS_PAGE_SIZE
@@ -1142,7 +1164,7 @@ export default function RevenueSourceDetail() {
               id="ledger-sort"
               value={ledgerSort}
               onChange={(e) => { setLedgerSort(e.target.value as "date" | "revenue" | "name"); setLedgerRowsPage(1); }}
-              className="h-10 w-[104px] shrink-0 rounded-md border border-input bg-background px-2 text-sm sm:w-[170px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="h-10 w-[84px] shrink-0 rounded-md border border-input bg-background px-1.5 text-sm min-[375px]:w-[104px] min-[375px]:px-2 sm:w-[170px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               title="Sắp xếp các dòng"
               data-revenue-sort
             >
@@ -1153,7 +1175,7 @@ export default function RevenueSourceDetail() {
             <Button
               type="button"
               variant="outline"
-              className="h-10 shrink-0 px-3 md:hidden"
+              className="h-10 shrink-0 px-2.5 min-[375px]:px-3 md:hidden"
               onClick={() => setFiltersOpen((v) => !v)}
               aria-expanded={filtersOpen}
               aria-controls="ledger-filter-grid"
@@ -1162,14 +1184,36 @@ export default function RevenueSourceDetail() {
               <SlidersHorizontal className="h-4 w-4" /><span className="sr-only">Bộ lọc</span>
               <ChevronDown className={cn("ml-0.5 h-3.5 w-3.5 transition-transform", filtersOpen && "rotate-180")} />
             </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="hidden h-10 shrink-0 px-3 md:inline-flex"
+              disabled={sortedLedgerRows.length === 0}
+              title="Xuất Excel theo bộ lọc hiện tại"
+              data-revenue-export
+              onClick={exportExcel}
+            >
+              <Download className="h-4 w-4" /><span className="ml-1.5">Excel</span>
+            </Button>
           </div>
-          {!filtersOpen ? (
-            <p className="text-xs text-muted-foreground md:hidden">
-              Tháng {period.slice(5, 7)}/{period.slice(0, 4)}
-              {dateFromInput || dateToInput ? ` · ${dateFromInput ? shortDate(dateFromInput) : "…"} → ${dateToInput ? shortDate(dateToInput) : "…"}` : ""}
-              {` · ${channel || "Tất cả kênh"}`}
-            </p>
-          ) : null}
+          <div className="flex items-center justify-between gap-2 md:hidden">
+            {!filtersOpen ? (
+              <p className="min-w-0 truncate text-xs text-muted-foreground">
+                Tháng {period.slice(5, 7)}/{period.slice(0, 4)}
+                {dateFromInput || dateToInput ? ` · ${dateFromInput ? shortDate(dateFromInput) : "…"} → ${dateToInput ? shortDate(dateToInput) : "…"}` : ""}
+                {` · ${channel || "Tất cả kênh"}`}
+              </p>
+            ) : <span />}
+            <button
+              type="button"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium text-foreground disabled:opacity-50"
+              disabled={sortedLedgerRows.length === 0}
+              onClick={exportExcel}
+              data-revenue-export-mobile
+            >
+              <Download className="h-3.5 w-3.5" />Xuất Excel
+            </button>
+          </div>
           <div id="ledger-filter-grid" className={cn("grid-cols-2 gap-3 md:grid md:grid-cols-4", filtersOpen ? "grid" : "hidden")}>
             <div className="space-y-1">
               <Label htmlFor="ledger-period-filter" className="text-xs text-muted-foreground">Tháng</Label>
