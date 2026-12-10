@@ -67,6 +67,7 @@ export interface PayslipSession {
 }
 
 export const PAYSLIP_OTP_MAX_ATTEMPTS = 5;
+export const PAYSLIP_OTP_TTL_MINUTES = 10;
 export const PAYSLIP_SESSION_TTL_HOURS = 12;
 export const PAYSLIP_SESSION_TOKEN_PREFIX = "psp_";
 
@@ -133,6 +134,11 @@ export function validatePayslipOtpChallenge(
   }
 
   return { ok: true };
+}
+
+/** A payslip portal OTP lives for 10 minutes. Dealer/report OTPs stay at 5. */
+export function getPayslipOtpExpiresAt(now: Date = new Date()): string {
+  return new Date(now.getTime() + PAYSLIP_OTP_TTL_MINUTES * 60 * 1000).toISOString();
 }
 
 /** A portal session lives for 12 hours. */

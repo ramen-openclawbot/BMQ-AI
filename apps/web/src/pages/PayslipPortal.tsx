@@ -31,6 +31,7 @@ import {
   type PayrollMissionSource,
   type PayrollShiftSource,
 } from "@/lib/payslip-portal/types";
+import { clearPendingOtp, clearPendingOtpForPhoneChange, loadPendingOtp, savePendingOtp } from "@/lib/payslip-portal/pending-otp";
 import { ShiftPanel } from "@/components/payslip-portal/ShiftPanel";
 import { AttendancePanel } from "@/components/payslip-portal/AttendancePanel";
 import { MissionPanel } from "@/components/payslip-portal/MissionPanel";
@@ -143,6 +144,14 @@ export default function PayslipPortal({ source, demo = false, attendance, missio
     }
   }, [source, resetToLogin]);
 
+  const resumePendingOtp = useCallback(() => {
+    const pending = loadPendingOtp();
+    if (!pending) return false;
+    setPhone(pending.phone);
+    setStep("otp");
+    return true;
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     source
@@ -154,25 +163,30 @@ export default function PayslipPortal({ source, demo = false, attendance, missio
           // Show the signed-in screen at once so attendance loads in parallel.
           setStep("list");
           void loadPayslips();
-        } else {
+        } else if (!resumePendingOtp()) {
           setStep("phone");
         }
       })
       .catch((err) => {
         if (cancelled) return;
+        if (resumePendingOtp()) {
+          if (err instanceof PayslipSessionExpiredError) setError(err.message);
+          return;
+        }
         if (err instanceof PayslipSessionExpiredError) resetToLogin(err.message);
         else setStep("phone");
       });
     return () => {
       cancelled = true;
     };
-  }, [source, loadPayslips, resetToLogin]);
+  }, [source, loadPayslips, resetToLogin, resumePendingOtp]);
 
   const startOtp = async () => {
     setBusy(true);
     setError(null);
     try {
       const result = await source.startOtp(phone);
+      savePendingOtp(phone);
       setNotice(result.message);
       setOtp("");
       setStep("otp");
@@ -188,10 +202,15 @@ export default function PayslipPortal({ source, demo = false, attendance, missio
     setError(null);
     try {
       await source.verifyOtp(phone, otp);
+      clearPendingOtp();
       setNotice(null);
       await loadPayslips();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Mã OTP không đúng hoặc đã hết hạn.");
+      const message = err instanceof Error ? err.message : "Mã OTP không đúng hoặc đã hết hạn.";
+      // api.ts flattens the server error code into the message. An exhausted
+      // challenge is terminal, so stop resuming it after a reload.
+      if (message.includes("số lần thử")) clearPendingOtp();
+      setError(message);
       setOtp("");
       setBusy(false);
     }
@@ -199,6 +218,7 @@ export default function PayslipPortal({ source, demo = false, attendance, missio
 
   const logout = async () => {
     await source.logout().catch(() => undefined);
+    clearPendingOtp();
     setPhone("");
     resetToLogin();
   };
@@ -281,8 +301,11 @@ export default function PayslipPortal({ source, demo = false, attendance, missio
                 <div className="space-y-3 text-center">
                   <Label className="text-[18px] font-bold text-[#211d1e]">Nhập mã OTP</Label>
                   <p className="text-sm text-[#666263]">Mã gồm 6 số, gửi qua Zalo tới số {maskPhone(phone)}</p>
+                  <p className="rounded-xl bg-[#fff5f8] px-3 py-2 text-[13px] leading-5 text-[#80566a]">
+                    Mã có hiệu lực 10 phút. Có thể mở Zalo xem đủ 6 số rồi quay lại trang này để nhập.
+                  </p>
                   <div className="flex justify-center">
-                    <InputOTP value={otp} onChange={setOtp} maxLength={6} autoFocus>
+                    <InputOTP value={otp} onChange={setOtp} maxLength={6} autoFocus autoComplete="one-time-code" inputMode="numeric">
                       <InputOTPGroup>
                         {Array.from({ length: 6 }).map((_, index) => (
                           <InputOTPSlot key={index} index={index} className="h-12 w-10 text-lg min-[360px]:w-11" />
@@ -305,6 +328,7 @@ export default function PayslipPortal({ source, demo = false, attendance, missio
                   variant="ghost"
                   className="w-full text-[#4d4850]"
                   onClick={() => {
+                    clearPendingOtpForPhoneChange();
                     setError(null);
                     setNotice(null);
                     setStep("phone");

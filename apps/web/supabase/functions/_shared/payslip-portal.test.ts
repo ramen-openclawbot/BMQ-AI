@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  getPayslipOtpExpiresAt,
   getPayslipSessionExpiresAt,
   hashPayslipDeviceId,
   isPayslipSessionActive,
   normalizePayslipDeviceId,
   normalizePayslipPhone,
   PAYSLIP_OTP_MAX_ATTEMPTS,
+  PAYSLIP_OTP_TTL_MINUTES,
   PAYSLIP_SESSION_TTL_HOURS,
   toPublicPayslips,
   validatePayslipOtpChallenge,
@@ -69,6 +71,16 @@ test("validatePayslipOtpChallenge rejects consumed, exhausted and expired", () =
     validatePayslipOtpChallenge({ expires_at: future, attempt_count: PAYSLIP_OTP_MAX_ATTEMPTS - 1 }, now),
     { ok: true },
   );
+});
+
+test("payslip OTPs expire exactly 10 minutes after now", () => {
+  const now = new Date("2026-10-09T10:00:00.000Z");
+  assert.equal(PAYSLIP_OTP_TTL_MINUTES, 10);
+  assert.equal(
+    new Date(getPayslipOtpExpiresAt(now)).getTime() - now.getTime(),
+    PAYSLIP_OTP_TTL_MINUTES * 60 * 1000,
+  );
+  assert.equal(getPayslipOtpExpiresAt(now), "2026-10-09T10:10:00.000Z");
 });
 
 test("portal sessions last 12 hours and expire or revoke", () => {

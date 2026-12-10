@@ -5,14 +5,13 @@ import {
   createServiceClient,
   errorResponse,
   generateDealerOtp,
-  getOtpExpiresAt,
   getRequestMetadata,
   hashReportOtp,
   jsonResponse,
   readJsonBody,
   sendDealerOtpZns,
 } from "../_shared/report.ts";
-import { normalizePayslipPhone } from "../_shared/payslip-portal.ts";
+import { getPayslipOtpExpiresAt, normalizePayslipPhone, PAYSLIP_OTP_MAX_ATTEMPTS } from "../_shared/payslip-portal.ts";
 
 const GENERIC_AUTH_START_MESSAGE =
   "Nếu số điện thoại thuộc nhân viên đang hoạt động, mã OTP được gửi qua Zalo ZNS.";
@@ -151,7 +150,7 @@ async function createAndSendPayslipOtp({
   // 60s resend cooldown: keep the most recent unconsumed challenge silent.
   const existing = await supabase
     .from("payroll_bn_payslip_otp_challenges")
-    .select("id, created_at")
+    .select("id, created_at, attempt_count")
     .eq("phone_normalized", phoneNormalized)
     .is("consumed_at", null)
     .order("created_at", { ascending: false })
@@ -160,14 +159,16 @@ async function createAndSendPayslipOtp({
   if (existing.error) throw existing.error;
 
   const createdAt = existing.data?.created_at ? new Date(existing.data.created_at).getTime() : 0;
-  if (createdAt && Date.now() - createdAt < OTP_RESEND_COOLDOWN_SECONDS * 1000) {
+  const attempts = Number(existing.data?.attempt_count ?? 0);
+  const attemptsExhausted = Number.isFinite(attempts) && attempts >= PAYSLIP_OTP_MAX_ATTEMPTS;
+  if (createdAt && !attemptsExhausted && Date.now() - createdAt < OTP_RESEND_COOLDOWN_SECONDS * 1000) {
     console.info(`[payslip-auth-start] OTP cooldown active (${OTP_RESEND_COOLDOWN_SECONDS}s)`);
     return;
   }
 
   const challengeId = crypto.randomUUID();
   const otp = generateDealerOtp();
-  const expiresAt = getOtpExpiresAt();
+  const expiresAt = getPayslipOtpExpiresAt();
   const otpHash = await hashReportOtp(challengeId, phoneNormalized, otp);
 
   const insertResult = await supabase
