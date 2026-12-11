@@ -68,11 +68,17 @@ export interface SalaryPayoutClient {
 export type SalaryPayoutStatus = "pending" | "advanced" | "completed" | "cancelled";
 export type SalaryPayoutReceiptStatus = "uploaded" | "matched" | "discarded";
 export type SalaryPayoutSource = "payroll_q7" | "manual";
+/** Bếp Q7 = Bếp bánh + Kho BN; Bếp Tân Tạo = Bếp Tân Tạo + Giao hàng. */
+export type SalaryPayoutScope = "q7" | "tan_tao";
 
 export interface SalaryPayoutPeriodOption {
   period_id: string;
   period_name: string;
   published_at: string | null;
+  /** The period has published payslips with net_pay > 0 in the Q7 groups. */
+  has_q7: boolean;
+  /** The period has published payslips with net_pay > 0 in the Tân Tạo groups. */
+  has_tan_tao: boolean;
 }
 
 /** One employee line of a payroll_bn period (list_salary_payout_period_lines). */
@@ -104,6 +110,8 @@ export interface SalaryPayoutHeader {
   payout_number: string;
   payroll_period_id: string | null;
   source: SalaryPayoutSource;
+  /** q7 or tan_tao; returned by get_salary_payout after the scope migration. */
+  scope?: SalaryPayoutScope;
   period_name: string;
   employee_count: number;
   total_amount: number;
@@ -166,6 +174,7 @@ export interface SalaryPayoutCreateResult {
   payout_id: string;
   payout_number: string;
   period_name: string;
+  scope?: SalaryPayoutScope;
   employee_count: number;
   total_amount: number;
   status: SalaryPayoutStatus;
@@ -241,8 +250,15 @@ export interface SalaryReceiptExtractItem {
 // Idempotency keys (stable from the inputs so a retry replays)
 // ---------------------------------------------------------------------------
 
-export const buildSalaryPayoutCreateKey = (periodId: string): string =>
-  `salary-payout:create:${periodId}`;
+// q7 keeps the historical key so an in-flight retry still replays; tan_tao
+// needs its own key so both scopes can coexist for the same period.
+export const buildSalaryPayoutCreateKey = (
+  periodId: string,
+  scope: SalaryPayoutScope = "q7",
+): string =>
+  scope === "q7"
+    ? `salary-payout:create:${periodId}`
+    : `salary-payout:create:${periodId}:${scope}`;
 
 export const buildSalaryPayoutCeoPaymentKey = (
   payoutId: string,
@@ -312,6 +328,8 @@ export const listPublishedPayrollPeriods = async (): Promise<SalaryPayoutPeriodO
     period_id: string | null;
     period_name: string | null;
     published_at: string | null;
+    has_q7?: boolean | null;
+    has_tan_tao?: boolean | null;
   }>) {
     if (!row.period_id) continue;
     const existing = options.get(row.period_id);
@@ -320,6 +338,8 @@ export const listPublishedPayrollPeriods = async (): Promise<SalaryPayoutPeriodO
         period_id: row.period_id,
         period_name: row.period_name || "Kỳ lương",
         published_at: row.published_at ?? null,
+        has_q7: existing?.has_q7 === true || row.has_q7 === true,
+        has_tan_tao: existing?.has_tan_tao === true || row.has_tan_tao === true,
       });
     }
   }
@@ -329,9 +349,11 @@ export const listPublishedPayrollPeriods = async (): Promise<SalaryPayoutPeriodO
 /** One period's published employees for the payout exclusion checklist. */
 export const listSalaryPayoutPeriodLines = async (
   periodId: string,
+  scope: SalaryPayoutScope = "q7",
 ): Promise<SalaryPayoutPeriodLine[]> => {
   const { data, error } = await client.rpc("list_salary_payout_period_lines", {
     p_period_id: periodId,
+    p_scope: scope,
   });
   if (error) throw error;
 
@@ -352,6 +374,7 @@ export const listSalaryPayoutPeriodLines = async (
 // ---------------------------------------------------------------------------
 
 const KNOWN_SALARY_PAYOUT_ERRORS = [
+  "invalid_scope",
   "insufficient_privilege",
   "period_id_required",
   "period_not_found",
@@ -423,12 +446,15 @@ const extractFunctionError = async (error: unknown): Promise<{ code: string; det
 // Hook
 // ---------------------------------------------------------------------------
 
-export function useSalaryPayoutPeriodLines(periodId: string | null) {
+export function useSalaryPayoutPeriodLines(
+  periodId: string | null,
+  scope: SalaryPayoutScope = "q7",
+) {
   const query = useQuery({
-    queryKey: ["salary-payout", "period-lines", periodId],
+    queryKey: ["salary-payout", "period-lines", periodId, scope],
     enabled: !!periodId,
     staleTime: 30_000,
-    queryFn: () => (periodId ? listSalaryPayoutPeriodLines(periodId) : Promise.resolve([])),
+    queryFn: () => (periodId ? listSalaryPayoutPeriodLines(periodId, scope) : Promise.resolve([])),
   });
 
   return {
@@ -439,7 +465,12 @@ export function useSalaryPayoutPeriodLines(periodId: string | null) {
   };
 }
 
-export function useSalaryPayout(payoutId: string | null, periodId: string | null = null) {
+export function useSalaryPayout(
+  payoutId: string | null,
+  periodId: string | null = null,
+  scope: SalaryPayoutScope = "q7",
+) {
+  const hookScope = scope;
   const queryClient = useQueryClient();
 
   const {
@@ -447,7 +478,7 @@ export function useSalaryPayout(payoutId: string | null, periodId: string | null
     isLoadingPeriodLines,
     periodLinesError,
     refetchPeriodLines,
-  } = useSalaryPayoutPeriodLines(periodId);
+  } = useSalaryPayoutPeriodLines(periodId, scope);
 
   const periodsQuery = useQuery({
     queryKey: ["salary-payout", "periods"],
@@ -470,12 +501,15 @@ export function useSalaryPayout(payoutId: string | null, periodId: string | null
     async (
       periodId: string,
       exclusions?: SalaryPayoutExclusionInput[],
-      options?: { idempotencyKey?: string },
+      options?: { idempotencyKey?: string; scope?: SalaryPayoutScope },
     ): Promise<SalaryPayoutCreateResult> => {
-      const idempotencyKey = options?.idempotencyKey?.trim() || buildSalaryPayoutCreateKey(periodId);
+      const scope = options?.scope ?? hookScope;
+      const idempotencyKey = options?.idempotencyKey?.trim()
+        || buildSalaryPayoutCreateKey(periodId, scope);
       const payload: Record<string, unknown> = {
         p_period_id: periodId,
         p_idempotency_key: idempotencyKey,
+        p_scope: scope,
       };
       const safeExclusions = Array.isArray(exclusions) ? exclusions : [];
       // Only send p_exclusions when there is one, so a plain create is unchanged.
@@ -490,8 +524,9 @@ export function useSalaryPayout(payoutId: string | null, periodId: string | null
         // Uncertain outcome: read the live payout for this period before retrying.
         const { data } = await client
           .from("salary_payouts")
-          .select("id,payout_number,period_name,employee_count,total_amount,status")
+          .select("id,payout_number,period_name,employee_count,total_amount,status,scope")
           .eq("payroll_period_id", periodId)
+          .eq("scope", scope)
           .neq("status", "cancelled")
           .limit(1)
           .maybeSingle();
@@ -502,6 +537,7 @@ export function useSalaryPayout(payoutId: string | null, periodId: string | null
             payout_id: String(row.id),
             payout_number: String(row.payout_number || ""),
             period_name: String(row.period_name || ""),
+            scope: (row.scope as SalaryPayoutScope | undefined) ?? scope,
             employee_count: Number(row.employee_count || 0),
             total_amount: Number(row.total_amount || 0),
             status: row.status as SalaryPayoutStatus,
@@ -511,7 +547,7 @@ export function useSalaryPayout(payoutId: string | null, periodId: string | null
         throw error;
       }
     },
-    [invalidate],
+    [hookScope, invalidate],
   );
 
   const createManual = useCallback(

@@ -118,6 +118,8 @@ export type SalaryPayoutNotificationInput = {
   payoutNumber: string;
   periodName?: string | null;
   employeeCount?: number | null;
+  /** q7 / tan_tao for payroll payouts; null for Lương lẻ. */
+  scope?: string | null;
 };
 
 export type AutoPurchaseOrderLine = {
@@ -289,6 +291,7 @@ const formatSalaryPayoutMessage = (
     "",
     `Mã phiếu: ${safeText(input.payoutNumber, "Chưa có mã")}`,
     `Kỳ lương: ${safeText(input.periodName, "Chưa xác định")}`,
+    ...(input.scope === "tan_tao" ? ["Nhóm: Bếp Tân Tạo"] : input.scope === "q7" ? ["Nhóm: Bếp Q7"] : []),
     `Số nhân viên: ${Number.isFinite(employeeCount) && employeeCount > 0 ? Math.trunc(employeeCount) : "Chưa xác định"}`,
     "",
     `Xem chi tiết: ${salaryPayoutDeepLink(input.id)}`,

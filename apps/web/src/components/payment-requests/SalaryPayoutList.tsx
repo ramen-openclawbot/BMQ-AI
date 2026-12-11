@@ -25,6 +25,7 @@ interface Row {
   payout_number: string;
   period_name: string;
   source: string;
+  scope?: string | null;
   employee_count: number;
   total_amount: number;
   status: string;
@@ -39,13 +40,13 @@ export function SalaryPayoutList() {
     queryFn: async () => {
       let q = supabase
         .from("salary_payouts")
-        .select("id,payout_number,period_name,source,employee_count,total_amount,status,created_at")
+        .select("id,payout_number,period_name,source,scope,employee_count,total_amount,status,created_at")
         .order("created_at", { ascending: false })
         .limit(all ? 50 : 10);
       if (!all) q = q.in("status", ["pending", "advanced"]);
       const { data, error } = await q;
       if (error) throw error;
-      return (data ?? []) as Row[];
+      return (data ?? []) as unknown as Row[];
     },
   });
   const rows = data ?? [];
@@ -74,7 +75,7 @@ export function SalaryPayoutList() {
                 <Link to={`/salary-payouts/${r.id}`} className="d3-sal-list-row">
                   <span className="d3-sal-list-main">
                     <b>{r.payout_number}</b>
-                    <small>{r.source === "manual" ? "Lương lẻ" : "Lương Q7"} · {r.period_name} · {r.employee_count} người · {dmy(r.created_at)}</small>
+                    <small>{r.source === "manual" ? "Lương lẻ" : r.scope === "tan_tao" ? "Lương Tân Tạo" : "Lương Q7"} · {r.period_name} · {r.employee_count} người · {dmy(r.created_at)}</small>
                   </span>
                   <span className="d3-sal-list-side">
                     <span className="d3-cs-amt">{vnd(r.total_amount)}</span>

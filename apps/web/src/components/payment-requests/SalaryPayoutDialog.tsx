@@ -11,7 +11,11 @@ import "@/styles/bmq-cash-settlement.css";
 const HEAD: Record<SalaryKind, { title: string; sub: string }> = {
   q7: {
     title: "Tạo phiếu lương bếp Q7",
-    sub: "Lấy lương thực nhận từ bảng lương Q7. CEO chuyển tiền cho kế toán, kế toán nộp bank slip từng nhân viên.",
+    sub: "Lấy lương thực nhận của Bếp bánh và Kho BN từ bảng lương. CEO chuyển tiền cho kế toán, kế toán nộp bank slip từng nhân viên.",
+  },
+  tan_tao: {
+    title: "Tạo phiếu lương bếp Tân Tạo",
+    sub: "Lấy lương thực nhận của Bếp Tân Tạo và Giao hàng từ bảng lương. CEO chuyển tiền cho kế toán, kế toán nộp bank slip từng nhân viên.",
   },
   manual: {
     title: "Tạo phiếu lương lẻ",

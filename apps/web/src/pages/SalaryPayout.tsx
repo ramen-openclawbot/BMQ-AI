@@ -245,7 +245,7 @@ export default function SalaryPayout() {
       ) : (
         <>
           <header className="d3-csp-head">
-            <span className="d3-up-tag">{payout.source === "manual" ? "Lương lẻ" : "Chi lương"} · {payout.period_name}</span>
+            <span className="d3-up-tag">{payout.source === "manual" ? "Lương lẻ" : payout.scope === "tan_tao" ? "Lương bếp Tân Tạo" : "Lương bếp Q7"} · {payout.period_name}</span>
             <h1>{payout.payout_number}</h1>
             <p>
               {payout.employee_count} nhân viên · <b data-bmq-salary-total>{vnd(payout.total_amount)}</b>

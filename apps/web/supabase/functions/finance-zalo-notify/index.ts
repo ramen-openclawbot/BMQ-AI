@@ -313,16 +313,17 @@ const buildJobMessage = async (
     if (SALARY_PAYOUT_EVENT_TYPES.has(job.event_type)) {
       const { data } = await supabase
         .from("salary_payouts")
-        .select("id,payout_number,period_name,employee_count")
+        .select("id,payout_number,period_name,employee_count,scope,payroll_period_id")
         .eq("id", job.entity_id)
         .maybeSingle();
-      const row = data as SalaryPayoutRow | null;
+      const row = data as (SalaryPayoutRow & { scope?: string | null; payroll_period_id?: string | null }) | null;
       if (!row) return job.message_body;
       return formatFinanceZaloMessage(job.event_type, {
         id: row.id,
         payoutNumber: row.payout_number,
         periodName: row.period_name,
         employeeCount: Number(row.employee_count),
+        scope: row.payroll_period_id ? row.scope ?? "q7" : null,
       });
     }
 

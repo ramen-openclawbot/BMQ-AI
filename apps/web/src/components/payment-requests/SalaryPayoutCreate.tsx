@@ -19,8 +19,9 @@ import { LoadingState } from "@/components/ui/loading";
 import "@/styles/bmq-pr-create.css";
 
 const ERROR_TEXT: Record<string, string> = {
-  payout_already_exists: "Kỳ lương này đã có phiếu chi lương.",
-  no_published_payslips: "Kỳ lương này chưa công bố phiếu lương.",
+  payout_already_exists: "Kỳ lương này đã có phiếu chi lương cho nhóm này.",
+  no_published_payslips: "Kỳ lương này chưa có phiếu lương của nhóm này.",
+  invalid_scope: "Nhóm chi lương không hợp lệ.",
   insufficient_privilege: "Anh/chị chưa có quyền Chi lương.",
   duplicate_employee_code: "Có mã nhân viên bị trùng.",
   total_exceeds_limit: "Tổng tiền vượt hạn mức.",
@@ -45,7 +46,12 @@ interface Row {
 let seq = 0;
 const newRow = (): Row => ({ key: `r${(seq += 1)}`, name: "", amount: "", note: "" });
 
-export type SalaryKind = "q7" | "manual";
+export type SalaryKind = "q7" | "tan_tao" | "manual";
+
+const SCOPE_LABEL: Record<"q7" | "tan_tao", { name: string; groups: string }> = {
+  q7: { name: "Q7", groups: "Bếp bánh + Kho BN" },
+  tan_tao: { name: "Tân Tạo", groups: "Bếp Tân Tạo + Giao hàng" },
+};
 
 interface Props {
   kind: SalaryKind;
@@ -58,8 +64,9 @@ export function SalaryPayoutCreate({ kind, onKindChange: setKind, onDone }: Prop
   const { periods, isLoadingPeriods, periodsError, create, createManual, setPayMethod } = useSalaryPayout(null);
   const [payMethod, setPayMethodChoice] = useState<SalaryPayMethod>("cash");
   const [picked, setPicked] = useState<string | null>(null);
+  const scope: "q7" | "tan_tao" = kind === "tan_tao" ? "tan_tao" : "q7";
   // Checklist of the picked period: unticked employees are excluded with a reason.
-  const { periodLines, isLoadingPeriodLines, periodLinesError } = useSalaryPayoutPeriodLines(picked);
+  const { periodLines, isLoadingPeriodLines, periodLinesError } = useSalaryPayoutPeriodLines(picked, scope);
   const [excluded, setExcluded] = useState<Record<string, string>>({});
   const [exclTried, setExclTried] = useState(false);
   const selection = useMemo(() => buildPayoutSelection(periodLines, excluded), [periodLines, excluded]);
@@ -85,7 +92,7 @@ export function SalaryPayoutCreate({ kind, onKindChange: setKind, onDone }: Prop
   const sessionRef = useRef(`${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
   // Newest published period first; it is the only card, older ones sit in a dropdown.
   const published = periods
-    .filter((p) => p.published_at)
+    .filter((p) => p.published_at && (scope === "tan_tao" ? p.has_tan_tao : p.has_q7))
     .sort((a, b) => String(b.published_at).localeCompare(String(a.published_at)));
   const [latestPeriod, ...olderPeriods] = published;
   const pickedOlder = olderPeriods.some((p) => p.period_id === picked) ? picked : "";
@@ -135,7 +142,7 @@ export function SalaryPayoutCreate({ kind, onKindChange: setKind, onDone }: Prop
     }
     setSaving(true);
     try {
-      const result = await create(picked, toExclusionPayload(excluded));
+      const result = await create(picked, toExclusionPayload(excluded), { scope });
       await finish(result.payout_id, result.payout_number);
     } catch (err) {
       const code = String((err as { message?: unknown })?.message ?? "");
@@ -170,23 +177,26 @@ export function SalaryPayoutCreate({ kind, onKindChange: setKind, onDone }: Prop
   return (
     <section className="d3-cs" aria-label="Chi lương" data-bmq-salary-create>
       <div className="d3-cpr-modes" role="tablist" aria-label="Loại chi lương">
-        <button type="button" role="tab" aria-selected={kind === "q7"} className={kind === "q7" ? "is-on" : undefined} onClick={() => setKind("q7")} disabled={saving} data-bmq-salary-kind="q7">
-          Lương bếp Q7
+        <button type="button" role="tab" aria-selected={kind === "q7"} className={kind === "q7" ? "is-on" : undefined} onClick={() => { setKind("q7"); setPicked(null); setExcluded({}); setExclTried(false); }} disabled={saving} data-bmq-salary-kind="q7">
+          Bếp Q7
+        </button>
+        <button type="button" role="tab" aria-selected={kind === "tan_tao"} className={kind === "tan_tao" ? "is-on" : undefined} onClick={() => { setKind("tan_tao"); setPicked(null); setExcluded({}); setExclTried(false); }} disabled={saving} data-bmq-salary-kind="tan_tao">
+          Bếp Tân Tạo
         </button>
         <button type="button" role="tab" aria-selected={kind === "manual"} className={kind === "manual" ? "is-on" : undefined} onClick={() => setKind("manual")} disabled={saving} data-bmq-salary-kind="manual">
           Lương lẻ
         </button>
       </div>
 
-      {kind === "q7" ? (
+      {kind !== "manual" ? (
         <>
-          <div className="d3-cs-head"><h3>Kỳ lương Q7 đã công bố</h3></div>
+          <div className="d3-cs-head"><h3>Kỳ lương {SCOPE_LABEL[scope].name} đã công bố · {SCOPE_LABEL[scope].groups}</h3></div>
           {isLoadingPeriods ? (
             <LoadingState flat rows={2} label="Đang tải kỳ lương…" />
           ) : periodsError ? (
             <p className="d3-unc-ev-note is-bad"><TriangleAlert className="h-4 w-4" /> Không tải được bảng lương.</p>
           ) : published.length === 0 ? (
-            <p className="d3-unc-ev-note">Chưa có kỳ lương nào công bố phiếu lương.</p>
+            <p className="d3-unc-ev-note">Chưa có kỳ lương nào công bố phiếu lương cho {SCOPE_LABEL[scope].groups}.</p>
           ) : (
             <>
               <ul className="d3-cpr-periods">
@@ -223,6 +233,8 @@ export function SalaryPayoutCreate({ kind, onKindChange: setKind, onDone }: Prop
                 <LoadingState flat rows={4} label="Đang tải danh sách…" />
               ) : periodLinesError ? (
                 <p className="d3-unc-ev-note is-bad"><TriangleAlert className="h-4 w-4" /> Không tải được danh sách nhân viên.</p>
+              ) : periodLines.length === 0 ? (
+                <p className="d3-unc-ev-note">Không còn nhân viên nào cần chi trong kỳ này: đã có phiếu chi lương, hoặc không có ai thuộc {SCOPE_LABEL[scope].groups}.</p>
               ) : (
                 <ul className="d3-sal-pick-list">
                   {periodLines.map((l) => {
