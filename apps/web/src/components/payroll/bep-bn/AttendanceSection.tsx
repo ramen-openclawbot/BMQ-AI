@@ -1,5 +1,5 @@
-import { useMemo, useRef, useState } from "react";
-import { CalendarDays, CheckCircle2, Eye, FileSpreadsheet, Loader2, ShieldCheck, Upload, Users } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { CalendarDays, CheckCircle2, ChevronDown, Eye, FileSpreadsheet, Loader2, Pencil, ShieldCheck, Upload, Users } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -205,6 +205,95 @@ export function AttendanceSection({ data, source, canEdit, onOpenEmployees, onAp
   );
 }
 
+/** Step 1 — where the attendance comes from (GPS auto-sync), plus the old machine upload under "Nâng cao". */
+export function AttendanceSourceStep({
+  data,
+  source,
+  canEdit,
+  onOpenEmployees,
+  onImported,
+}: {
+  data: BepBnPeriodData;
+  source: BepBnDataSource;
+  canEdit: boolean;
+  onOpenEmployees: () => void;
+  onImported: (periodId: string) => void;
+}) {
+  const [advanced, setAdvanced] = useState(false);
+  const anomalies = useMemo(
+    () => detectAnomalies({ period: data.period, employees: data.employees, rows: data.rows }),
+    [data.period, data.employees, data.rows],
+  );
+  const unknownCodes = useMemo(
+    () => new Set(anomalies.filter((item) => item.code === "unknown_employee").map((item) => item.employeeCode)),
+    [anomalies],
+  );
+  const punched = data.rows.filter((row) => row.checkIn || row.checkOut);
+  const people = new Set(punched.map((row) => row.employeeCode)).size;
+  const lastDate = punched.reduce((max, row) => (row.date > max ? row.date : max), "");
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardContent className="space-y-1 py-4 text-sm">
+          <p className="font-medium">
+            {punched.length === 0
+              ? "Kỳ này chưa có dữ liệu chấm công."
+              : `Đã có chấm công đến ${formatDayMonth(lastDate)} · ${people} người · ${punched.length} lượt ngày`}
+          </p>
+          <p className="text-muted-foreground">
+            Chấm công App/GPS được tự lấy mỗi sáng 05:10 cho kỳ chưa duyệt, và mỗi khi mở trang này. Bấm "Lấy chấm công GPS" bên dưới để lấy ngay.
+          </p>
+        </CardContent>
+      </Card>
+      {unknownCodes.size > 0 ? (
+        <Card className="border-amber-500/40">
+          <CardContent className="flex flex-col gap-2 py-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+            <span>
+              {unknownCodes.size} mã chấm công chưa có trong danh mục nhân viên: {[...unknownCodes].sort().join(", ")}.
+            </span>
+            <Button variant="outline" size="sm" className="gap-2 self-start" onClick={onOpenEmployees}>
+              <Users className="h-4 w-4" />
+              Mở tab Nhân viên
+            </Button>
+          </CardContent>
+        </Card>
+      ) : null}
+      <GpsAttendanceImportCard data={data} canEdit={canEdit} approved={Boolean(source.attendanceApprovedAt)} />
+      <div>
+        <button
+          type="button"
+          onClick={() => setAdvanced((value) => !value)}
+          aria-expanded={advanced}
+          className="flex w-full items-center justify-between gap-2 rounded-xl border bg-card px-4 py-3 text-left text-sm font-medium text-muted-foreground hover:bg-muted/40"
+        >
+          Nâng cao · upload file máy chấm công
+          <ChevronDown className={cn("h-4 w-4 transition-transform", advanced && "rotate-180")} aria-hidden />
+        </button>
+        {advanced ? (
+          <div className="mt-3 space-y-3">
+            <ImportHistory data={data} />
+            <UploadCard source={source} canEdit={canEdit} onImported={onImported} />
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** "Công cụ khác" — schedule comparison and the full-month attendance grid. */
+export function AttendanceTools({ data }: { data: BepBnPeriodData }) {
+  const anomalies = useMemo(
+    () => detectAnomalies({ period: data.period, employees: data.employees, rows: data.rows }),
+    [data.period, data.employees, data.rows],
+  );
+  return (
+    <div className="space-y-4">
+      <ScheduleCompareCard periodId={data.id} />
+      <AttendanceGrid data={data} rows={data.rows} anomalies={anomalies} />
+    </div>
+  );
+}
+
 function ImportHistory({ data }: { data: BepBnPeriodData }) {
   if (data.imports.length === 0) return null;
   return (
@@ -245,13 +334,15 @@ function parseDays(text: string): number | null {
   return Number.isFinite(value) && value > 0 && value <= 31 ? value : null;
 }
 
-function IssueReviewCard({
+export function IssueReviewCard({
   data,
   source,
   canEdit,
   anomalies,
   onApproved,
   onPreview,
+  mode = "all",
+  onDraftDays,
 }: {
   data: BepBnPeriodData;
   source: BepBnDataSource;
@@ -259,7 +350,12 @@ function IssueReviewCard({
   anomalies: Anomaly[];
   onApproved: () => void;
   onPreview?: (preview: PayrollPreviewRequest) => void;
+  /** "issues" = step 2 (decisions only); "approve" = step 3 (standard days + approval). */
+  mode?: "all" | "issues" | "approve";
+  /** Step 3: typed (unsaved) standard days so the payroll preview follows them; null = saved values. */
+  onDraftDays?: (days: Record<string, number> | null) => void;
 }) {
+  const [editDays, setEditDays] = useState(false);
   const { toast } = useToast();
   const [onlyPending, setOnlyPending] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -274,6 +370,7 @@ function IssueReviewCard({
     // The period was reloaded with new values: drop the local edits.
     setDaysKey(savedKey);
     setDaysDraft({});
+    setEditDays(false);
   }
   const daysText = (group: string) => daysDraft[group] ?? String(savedStandardDays(data, group));
   const daysInvalid = groups.some((group) => parseDays(daysText(group)) === null);
@@ -365,6 +462,23 @@ function IssueReviewCard({
       "Đã duyệt bảng chấm công — bảng lương đã được tạo",
     );
 
+  const draftKey = groups.map((group) => `${group}:${daysText(group)}`).join("|");
+  useEffect(() => {
+    if (!onDraftDays) return;
+    if (!daysChanged || daysInvalid) {
+      onDraftDays(null);
+      return;
+    }
+    const chosen: Record<string, number> = { ...(data.period.standardDaysByGroup ?? {}) };
+    for (const group of groups) chosen[group] = parseDays(daysText(group)) as number;
+    onDraftDays(chosen);
+    // draftKey captures every typed value.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftKey, daysChanged, daysInvalid]);
+
+  const showIssues = mode !== "approve";
+  const showApproval = mode !== "issues";
+
   const openPreview = () => {
     if (!onPreview || daysInvalid) return;
     const standardDays: Record<string, number> = { ...(data.period.standardDaysByGroup ?? {}) };
@@ -380,24 +494,36 @@ function IssueReviewCard({
     <Card>
       <CardHeader className="pb-3">
         <CardTitle className="text-base flex flex-wrap items-center gap-2">
-          <ShieldCheck className="h-4 w-4" />
-          Vấn đề cần xử lý
-          <Badge variant={summary.pending === 0 ? "secondary" : "outline"}>
-            {summary.reviewed}/{summary.total} đã xử lý
-          </Badge>
+          {mode === "approve" ? <CheckCircle2 className="h-4 w-4" /> : <ShieldCheck className="h-4 w-4" />}
+          {mode === "approve" ? "Ngày công chuẩn & duyệt" : "Vấn đề cần xử lý"}
+          {showIssues ? (
+            <Badge variant={summary.pending === 0 ? "secondary" : "outline"}>
+              {summary.reviewed}/{summary.total} đã xử lý
+            </Badge>
+          ) : null}
         </CardTitle>
         <CardDescription>
-          Hệ thống tự tìm các ngày thiếu giờ vào hoặc giờ ra cần xác nhận. Chấp nhận để tính như bình thường, hoặc không tính ngày đó (bắt buộc ghi lý do). Nhân viên trùng giờ với nhau không cần xác nhận; ngày lễ được tính theo quy tắc lương.
+          {mode === "approve"
+            ? "Kiểm tra ngày công chuẩn và bảng lương bên dưới. Đúng thì Duyệt; sau đó sang bước 4 để xuất và chốt."
+            : "Các ngày thiếu giờ vào hoặc giờ ra. Chấp nhận để tính bình thường, hoặc Không tính (ghi lý do)."}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
-        {groups.length > 0 ? (
+        {showApproval && groups.length > 0 ? (
           <div className="space-y-2 rounded-md border px-3 py-3">
-            <div className="flex items-center gap-2 text-sm font-medium">
-              <CalendarDays className="h-4 w-4" />
-              Ngày công chuẩn tháng này
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-medium">
+                <CalendarDays className="h-4 w-4" />
+                Ngày công chuẩn
+              </div>
+              {!approved && !locked && canEdit && !editDays && !daysChanged ? (
+                <Button variant="ghost" size="sm" className="h-8 gap-1.5 px-2" onClick={() => setEditDays(true)}>
+                  <Pencil className="h-3.5 w-3.5" />
+                  Sửa
+                </Button>
+              ) : null}
             </div>
-            {approved || locked || !canEdit ? (
+            {approved || locked || !canEdit || (!editDays && !daysChanged) ? (
               <p className="text-sm text-muted-foreground">
                 {groups.map((group) => `${group}: ${savedStandardDays(data, group)}`).join(" · ")}
                 {approved && !locked && canEdit ? " — bỏ duyệt để sửa." : ""}
@@ -434,6 +560,16 @@ function IssueReviewCard({
             )}
           </div>
         ) : null}
+        {mode === "issues" && summary.pending > 0 && canDecide ? (
+          <div className="flex flex-col gap-2 rounded-md border bg-muted/40 px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <span className="text-sm">Còn {summary.pending} vấn đề chưa xử lý.</span>
+            <Button variant="outline" disabled={busy !== null} onClick={() => void acceptAllPending()} className="gap-2 self-start">
+              {busy === "bulk" ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+              Chấp nhận tất cả còn lại
+            </Button>
+          </div>
+        ) : null}
+        {showApproval ? (
         <div className="flex flex-col gap-3 rounded-md border bg-muted/40 px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
           {approved ? (
             <span className="flex items-center gap-2 text-sm">
@@ -445,18 +581,20 @@ function IssueReviewCard({
               {noAttendance
                 ? "Kỳ này chưa có dữ liệu chấm công. Lấy chấm công GPS hoặc upload file máy chấm công trước khi duyệt."
                 : summary.pending > 0
-                ? `Còn ${summary.pending} vấn đề chưa xử lý. Xử lý hết để duyệt bảng chấm công.`
+                ? `Còn ${summary.pending} vấn đề chưa xử lý ở bước 2. Xử lý hết để duyệt.`
+                : mode === "approve"
+                ? "Kiểm tra bảng lương bên dưới; đúng thì Duyệt."
                 : "Đã xử lý hết. Bấm Xem trước kỳ lương để kiểm tra từng người; đúng thì Duyệt."}
             </span>
           )}
           <div className="flex flex-wrap gap-2">
-            {!approved && summary.pending > 0 && canDecide ? (
+            {mode === "all" && !approved && summary.pending > 0 && canDecide ? (
               <Button variant="outline" disabled={busy !== null} onClick={() => void acceptAllPending()} className="gap-2">
                 {busy === "bulk" ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                 Chấp nhận tất cả còn lại
               </Button>
             ) : null}
-            {!approved && onPreview ? (
+            {mode === "all" && !approved && onPreview ? (
               <Button variant="outline" disabled={daysInvalid || busy !== null} onClick={openPreview} className="gap-2">
                 <Eye className="h-4 w-4" />
                 Xem trước kỳ lương
@@ -479,8 +617,9 @@ function IssueReviewCard({
             ) : null}
           </div>
         </div>
+        ) : null}
 
-        {summary.total > 0 ? (
+        {showIssues && summary.total > 0 ? (
           <div className="flex items-center gap-2">
             <Switch id="bep-bn-only-pending" checked={onlyPending} onCheckedChange={setOnlyPending} />
             <Label htmlFor="bep-bn-only-pending" className="text-sm font-normal">
@@ -489,7 +628,7 @@ function IssueReviewCard({
           </div>
         ) : null}
 
-        {summary.total === 0 ? (
+        {!showIssues ? null : summary.total === 0 ? (
           <p className="text-sm text-muted-foreground">Không có vấn đề nào cần xử lý.</p>
         ) : visible.length === 0 ? (
           <p className="text-sm text-muted-foreground">Đã xử lý hết các vấn đề.</p>

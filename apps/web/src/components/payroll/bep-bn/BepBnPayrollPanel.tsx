@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { CalendarPlus, ChevronDown, Loader2, Lock, Send } from "lucide-react";
+import { CalendarPlus, Check, ChevronDown, Download, Loader2, Lock, Send } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { Card, CardContent } from "@/components/ui/card";
@@ -22,10 +22,11 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
-import { applyIssueReviews } from "@/lib/payroll-bn/issue-review.ts";
-import { AttendanceSection, UploadCard, type PayrollPreviewRequest } from "./AttendanceSection";
+import { applyIssueReviews, summarizeIssues } from "@/lib/payroll-bn/issue-review.ts";
+import { detectAnomalies } from "@/lib/payroll-bn/anomalies.ts";
+import { AttendanceSourceStep, AttendanceTools, IssueReviewCard } from "./AttendanceSection";
 import { AttendanceReviewExportCard } from "./AttendanceReviewExport";
-import { PayrollDraftSection } from "./PayrollDraftSection";
+import { PayrollDraftSection, PayrollExportDialog } from "./PayrollDraftSection";
 import { CatalogSection } from "./CatalogSection";
 import { TodayOverview, type TodayTarget } from "./TodayOverview";
 import type { BepBnPeriodData, BepBnPeriodSummary, UseBepBnData } from "./types";
@@ -37,7 +38,8 @@ interface BepBnPayrollPanelProps {
   canLock: boolean;
 }
 
-type PanelTab = "today" | "attendance" | "payroll" | "settings";
+type PanelTab = "today" | "period" | "settings";
+type Step = 1 | 2 | 3 | 4;
 type SettingsSection = "employees" | "delivery" | "shifts" | "gps";
 
 export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPanelProps) {
@@ -60,7 +62,10 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
   const goFromToday = (target: TodayTarget) => goSettings(target);
   const [confirmLock, setConfirmLock] = useState(false);
   const [boardOpen, setBoardOpen] = useState(false);
-  const [previewRequest, setPreviewRequest] = useState<(PayrollPreviewRequest & { periodId: string }) | null>(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [step, setStep] = useState<Step | null>(null);
+  const [draftDays, setDraftDays] = useState<{ periodId: string; days: Record<string, number> } | null>(null);
   const [locking, setLocking] = useState(false);
   const source = useData(periodId);
 
@@ -77,23 +82,30 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
     [source.data, source.issueReviews],
   );
 
-  // Before approval the payroll tab is a preview, computed with the standard
-  // days typed on the Chấm công tab (not saved until the approval).
-  // Any new import (GPS auto-sync, file upload) or review change makes a held
-  // preview stale: drop it so pending/approve are recomputed from live data.
-  const dataStamp = source.data
-    ? `${source.data.id}|${source.data.imports.map((item) => item.id).join(",")}|${source.data.rows.length}|${source.issueReviews.length}`
-    : "";
-  const [previewStamp, setPreviewStamp] = useState(dataStamp);
-  if (previewStamp !== dataStamp) {
-    setPreviewStamp(dataStamp);
-    if (previewRequest) setPreviewRequest(null);
+  // Step status for the 4-step flow.
+  const anomalies = useMemo(
+    () => (source.data ? detectAnomalies({ period: source.data.period, employees: source.data.employees, rows: source.data.rows }) : []),
+    [source.data],
+  );
+  const pending = useMemo(() => summarizeIssues(anomalies, source.issueReviews).pending, [anomalies, source.issueReviews]);
+  const hasAttendance = Boolean(source.data?.rows.some((row) => row.checkIn || row.checkOut));
+  const locked = selected?.status === "locked";
+  const done: Record<Step, boolean> = { 1: hasAttendance, 2: hasAttendance && pending === 0, 3: approved || locked, 4: locked };
+  const suggestedStep: Step = !hasAttendance ? 1 : pending > 0 ? 2 : !(approved || locked) ? 3 : 4;
+  // Open on the first unfinished step whenever the period changes.
+  const [stepPeriod, setStepPeriod] = useState<string | null>(null);
+  if (source.data && stepPeriod !== source.data.id) {
+    setStepPeriod(source.data.id);
+    setStep(suggestedStep);
   }
-  const activePreview = previewRequest && source.data && previewRequest.periodId === source.data.id ? previewRequest : null;
+  const activeStep: Step = step ?? suggestedStep;
+
+  // Before approval step 3 previews the payroll with the standard days being typed.
+  const activeDraft = draftDays && source.data && draftDays.periodId === source.data.id ? draftDays.days : null;
   const previewData = useMemo<BepBnPeriodData | null>(() => {
-    if (!payrollData || !activePreview) return payrollData;
-    return { ...payrollData, period: { ...payrollData.period, standardDaysByGroup: activePreview.standardDays } };
-  }, [payrollData, activePreview]);
+    if (!payrollData || !activeDraft || approved) return payrollData;
+    return { ...payrollData, period: { ...payrollData.period, standardDaysByGroup: activeDraft } };
+  }, [payrollData, activeDraft, approved]);
 
   const lock = async () => {
     if (!periodId) return;
@@ -187,25 +199,6 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
                 </Badge>
               ) : null}
             </div>
-            {selected && selected.status === "locked" && canLock ? (
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                <span className="text-sm text-muted-foreground">
-                  {source.publishedCount > 0
-                    ? `Đã phát hành ${source.publishedCount} phiếu lương`
-                    : "Chưa phát hành phiếu lương"}
-                </span>
-                <Button variant="outline" className="gap-2" onClick={() => void publish()} disabled={publishing}>
-                  {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                  {source.publishedCount > 0 ? "Phát hành lại" : "Phát hành phiếu lương"}
-                </Button>
-              </div>
-            ) : null}
-            {selected && selected.status !== "locked" && approved && canLock ? (
-              <Button variant="outline" className="gap-2" onClick={() => setConfirmLock(true)}>
-                <Lock className="h-4 w-4" />
-                Chốt kỳ
-              </Button>
-            ) : null}
           </CardContent>
         </Card>
       ) : null}
@@ -214,10 +207,9 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
       {source.dataError ? <ErrorCard message={source.dataError} /> : null}
 
       <Tabs value={tab} onValueChange={(value) => setTab(value as PanelTab)} className="space-y-4">
-        <TabsList className="grid h-auto w-full grid-cols-4 gap-1 p-1">
+        <TabsList className="grid h-auto w-full grid-cols-3 gap-1 p-1">
           <TabsTrigger value="today" className="px-1 py-2 text-xs sm:text-sm">Hôm nay</TabsTrigger>
-          <TabsTrigger value="attendance" className="px-1 py-2 text-xs sm:text-sm">Chấm công</TabsTrigger>
-          <TabsTrigger value="payroll" className="px-1 py-2 text-xs sm:text-sm">Bảng lương</TabsTrigger>
+          <TabsTrigger value="period" className="px-1 py-2 text-xs sm:text-sm">Chấm công & lương</TabsTrigger>
           <TabsTrigger value="settings" className="px-1 py-2 text-xs sm:text-sm">Nhân viên</TabsTrigger>
         </TabsList>
 
@@ -225,58 +217,151 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
           {tab === "today" ? <TodayOverview employees={source.data?.employees ?? []} canEdit={canEdit} onGo={goFromToday} /> : null}
         </TabsContent>
 
-        <TabsContent value="attendance" className="space-y-4">
-          <UploadCard source={source} canEdit={canEdit} onImported={setPeriodId} />
+        <TabsContent value="period" className="space-y-4">
           {periodId && source.dataLoading ? <LoadingCard /> : null}
-          {source.data && !source.dataLoading ? (
-            <AttendanceSection
-              data={source.data}
-              source={source}
-              canEdit={canEdit}
-              onOpenEmployees={() => goSettings("employees")}
-              onApproved={() => {
-                setPreviewRequest(null);
-                setTab("payroll");
-              }}
-              onPreview={(request) => {
-                setPreviewRequest({ ...request, periodId: source.data!.id });
-                setTab("payroll");
-              }}
-            />
+          {!source.data && !source.dataLoading ? (
+            <EmptyCard text="Chưa có kỳ lương. Mở kỳ tháng này ở tab Nhân viên." />
           ) : null}
-          {source.data && !source.dataLoading ? (
-            <AttendanceReviewExportCard data={source.data} issueReviews={source.issueReviews} approved={approved} />
-          ) : null}
-          {canEdit ? (
-            <Section id="board" title="Xem ngày khác · xếp hạng đúng giờ" open={boardOpen} onToggle={() => setBoardOpen((value) => !value)}>
-              <AttendanceBoard />
-            </Section>
-          ) : null}
-        </TabsContent>
+          {source.data && payrollData && !source.dataLoading ? (
+            <>
+              <StepNav
+                active={activeStep}
+                done={done}
+                pending={pending}
+                onSelect={setStep}
+              />
 
-        <TabsContent value="payroll" className="space-y-4">
-          {!payrollData ? (
-            <EmptyCard text="Chưa có dữ liệu. Upload bảng chấm công ở tab Chấm công." />
-          ) : !approved && payrollData.period.status !== "locked" ? (
-            <PayrollDraftSection
-              data={previewData ?? payrollData}
-              source={source}
-              canEdit={canEdit}
-              issueReviews={source.issueReviews}
-              preview={{
-                pending: activePreview ? activePreview.pending : null,
-                onApprove: activePreview?.approve ?? null,
-                onBack: () => setTab("attendance"),
-              }}
-            />
-          ) : (
-            <PayrollDraftSection
-              data={payrollData}
-              source={source}
-              canEdit={canEdit}
-              issueReviews={source.issueReviews}
-            />
-          )}
+              {activeStep === 1 ? (
+                <>
+                  <AttendanceSourceStep
+                    data={source.data}
+                    source={source}
+                    canEdit={canEdit}
+                    onOpenEmployees={() => goSettings("employees")}
+                    onImported={setPeriodId}
+                  />
+                  <AttendanceReviewExportCard data={source.data} issueReviews={source.issueReviews} approved={approved} />
+                  <NextStep label={pending > 0 ? `Sang bước 2 · ${pending} vấn đề` : "Sang bước 3 · Xem trước & duyệt"} onClick={() => setStep(pending > 0 ? 2 : 3)} disabled={!hasAttendance} />
+                </>
+              ) : null}
+
+              {activeStep === 2 ? (
+                <>
+                  <IssueReviewCard
+                    data={source.data}
+                    source={source}
+                    canEdit={canEdit}
+                    anomalies={anomalies}
+                    mode="issues"
+                    onApproved={() => setStep(4)}
+                  />
+                  <NextStep label="Sang bước 3 · Xem trước & duyệt" onClick={() => setStep(3)} disabled={pending > 0} hint={pending > 0 ? `Còn ${pending} vấn đề chưa xử lý` : undefined} />
+                </>
+              ) : null}
+
+              {activeStep === 3 ? (
+                <>
+                  <IssueReviewCard
+                    data={source.data}
+                    source={source}
+                    canEdit={canEdit}
+                    anomalies={anomalies}
+                    mode="approve"
+                    onDraftDays={(days) => setDraftDays(days && source.data ? { periodId: source.data.id, days } : null)}
+                    onApproved={() => {
+                      setDraftDays(null);
+                      setStep(4);
+                    }}
+                  />
+                  <PayrollDraftSection
+                    data={previewData ?? payrollData}
+                    source={source}
+                    canEdit={canEdit}
+                    issueReviews={source.issueReviews}
+                    hideExport
+                    preview={
+                      approved || locked
+                        ? undefined
+                        : { pending, onApprove: null, onBack: () => setStep(pending > 0 ? 2 : 1) }
+                    }
+                  />
+                </>
+              ) : null}
+
+              {activeStep === 4 ? (
+                <Card>
+                  <CardContent className="space-y-4 py-5">
+                    {!(approved || locked) ? (
+                      <p className="text-sm text-muted-foreground">Duyệt bảng chấm công ở bước 3 trước, rồi mới xuất và chốt.</p>
+                    ) : null}
+                    <div className="flex flex-col gap-3 rounded-xl border px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <p className="font-medium">Xuất bảng lương</p>
+                        <p className="text-sm text-muted-foreground">Chọn nhóm nhân viên và Excel hoặc PDF.</p>
+                      </div>
+                      <Button className="gap-2 self-start sm:self-auto" onClick={() => setExportOpen(true)} disabled={!(approved || locked)}>
+                        <Download className="h-4 w-4" />
+                        Xuất bảng lương
+                      </Button>
+                    </div>
+                    {canLock ? (
+                      <div className="flex flex-col gap-3 rounded-xl border px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
+                        <div>
+                          <p className="font-medium">{locked ? "Đã chốt kỳ" : "Chốt kỳ"}</p>
+                          <p className="text-sm text-muted-foreground">
+                            {locked ? "Kỳ đã khoá, không sửa được nữa." : "Khoá kỳ: không nhập thêm chấm công, không điều chỉnh."}
+                          </p>
+                        </div>
+                        {!locked ? (
+                          <Button variant="outline" className="gap-2 self-start sm:self-auto" onClick={() => setConfirmLock(true)} disabled={!approved}>
+                            <Lock className="h-4 w-4" />
+                            Chốt kỳ
+                          </Button>
+                        ) : (
+                          <Check className="h-5 w-5 text-emerald-600" />
+                        )}
+                      </div>
+                    ) : null}
+                    {canLock ? (
+                      <div className="flex flex-col gap-3 rounded-xl border px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
+                        <div>
+                          <p className="font-medium">Phát hành phiếu lương</p>
+                          <p className="text-sm text-muted-foreground">
+                            {!locked
+                              ? "Mở sau khi chốt kỳ. Nhân viên xem tại luong.banhmique.vn."
+                              : source.publishedCount > 0
+                              ? `Đã phát hành ${source.publishedCount} phiếu lương.`
+                              : "Chưa phát hành phiếu lương."}
+                          </p>
+                        </div>
+                        <Button variant="outline" className="gap-2 self-start sm:self-auto" onClick={() => void publish()} disabled={!locked || publishing}>
+                          {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                          {source.publishedCount > 0 ? "Phát hành lại" : "Phát hành"}
+                        </Button>
+                      </div>
+                    ) : null}
+                  </CardContent>
+                </Card>
+              ) : null}
+
+              <Section id="tools" title="Công cụ khác · đối chiếu lịch ca · lưới chấm công" open={toolsOpen} onToggle={() => setToolsOpen((value) => !value)}>
+                <AttendanceTools data={source.data} />
+              </Section>
+              {canEdit ? (
+                <Section id="board" title="Xem ngày khác · xếp hạng đúng giờ" open={boardOpen} onToggle={() => setBoardOpen((value) => !value)}>
+                  <AttendanceBoard />
+                </Section>
+              ) : null}
+
+              <PayrollExportDialog
+                open={exportOpen}
+                onOpenChange={setExportOpen}
+                data={payrollData}
+                source={source}
+                issueReviews={source.issueReviews}
+              />
+            </>
+          ) : null}
         </TabsContent>
 
         <TabsContent value="settings" className="space-y-3">
@@ -397,5 +482,60 @@ function ErrorCard({ message }: { message: string }) {
         {message}
       </CardContent>
     </Card>
+  );
+}
+
+const STEPS: { step: Step; label: string }[] = [
+  { step: 1, label: "Chấm công" },
+  { step: 2, label: "Xử lý vấn đề" },
+  { step: 3, label: "Xem trước & duyệt" },
+  { step: 4, label: "Xuất & chốt" },
+];
+
+/** 4-step progress for one payroll period; every step stays clickable. */
+function StepNav({ active, done, pending, onSelect }: { active: Step; done: Record<Step, boolean>; pending: number; onSelect: (step: Step) => void }) {
+  return (
+    <nav aria-label="Các bước kỳ lương" className="grid grid-cols-4 gap-1.5">
+      {STEPS.map(({ step, label }) => {
+        const isActive = step === active;
+        const isDone = done[step];
+        return (
+          <button
+            key={step}
+            type="button"
+            onClick={() => onSelect(step)}
+            aria-current={isActive ? "step" : undefined}
+            className={cn(
+              "flex min-h-[64px] flex-col items-center justify-center gap-1 rounded-xl border px-1 py-2 text-center text-[11px] leading-tight transition-colors sm:flex-row sm:gap-2 sm:text-sm",
+              isActive ? "border-foreground bg-foreground text-background" : "bg-card hover:bg-muted/60",
+            )}
+          >
+            <span
+              className={cn(
+                "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold",
+                isActive ? "bg-background text-foreground" : isDone ? "bg-emerald-600 text-white" : "bg-muted text-muted-foreground",
+              )}
+            >
+              {isDone && !isActive ? <Check className="h-3.5 w-3.5" /> : step}
+            </span>
+            <span className="font-medium">
+              {label}
+              {step === 2 && pending > 0 ? <span className={cn("ml-1 tabular-nums", isActive ? "" : "text-amber-700")}>({pending})</span> : null}
+            </span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+function NextStep({ label, onClick, disabled, hint }: { label: string; onClick: () => void; disabled?: boolean; hint?: string }) {
+  return (
+    <div className="flex flex-col items-stretch gap-1 sm:items-end">
+      <Button onClick={onClick} disabled={disabled} className="h-11">
+        {label} →
+      </Button>
+      {hint ? <p className="text-center text-xs text-muted-foreground sm:text-right">{hint}</p> : null}
+    </div>
   );
 }

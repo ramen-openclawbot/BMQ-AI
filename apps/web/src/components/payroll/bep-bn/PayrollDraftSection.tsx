@@ -30,6 +30,8 @@ interface PayrollDraftSectionProps {
   issueReviews: IssueReview[];
   /** Set before the attendance is approved: exports stay closed. */
   preview?: PayrollPreviewMode;
+  /** Exports live in step 4 (PayrollExportDialog); hide the inline buttons. */
+  hideExport?: boolean;
 }
 
 export interface PayrollPreviewMode {
@@ -40,7 +42,7 @@ export interface PayrollPreviewMode {
   onBack: () => void;
 }
 
-export function PayrollDraftSection({ data, source, canEdit, issueReviews, preview }: PayrollDraftSectionProps) {
+export function PayrollDraftSection({ data, source, canEdit, issueReviews, preview, hideExport = false }: PayrollDraftSectionProps) {
   const { toast } = useToast();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [presetEmployee, setPresetEmployee] = useState<string | null>(null);
@@ -141,7 +143,7 @@ export function PayrollDraftSection({ data, source, canEdit, issueReviews, previ
 
   return (
     <div className="space-y-4">
-      {preview ? (
+      {preview && !hideExport ? (
         <Card className="border-amber-400/60 bg-amber-50/60 dark:bg-amber-950/20">
           <CardContent className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-start gap-2.5 text-sm">
@@ -177,10 +179,13 @@ export function PayrollDraftSection({ data, source, canEdit, issueReviews, previ
           <div className="space-y-1.5">
             <CardTitle className="text-base">{preview ? "Xem trước bảng lương" : "Bảng lương nháp"}</CardTitle>
             <CardDescription>
-              {preview ? "Xuất Excel/PDF mở sau khi duyệt bảng chấm công. " : null}Xuất PDF hoặc Excel để xem bảng lương chi tiết, có cột ± % so kỳ trước. Thực nhận làm tròn đến 1.000 đồng ở bước cuối.
+              {hideExport
+                ? "Thực nhận làm tròn đến 1.000 đồng. Bấm vào một người để điều chỉnh (bắt buộc ghi lý do)."
+                : <>{preview ? "Xuất Excel/PDF mở sau khi duyệt bảng chấm công. " : null}Xuất PDF hoặc Excel để xem bảng lương chi tiết, có cột ± % so kỳ trước. Thực nhận làm tròn đến 1.000 đồng ở bước cuối.</>}
             </CardDescription>
           </div>
           <div className="flex flex-wrap gap-2 self-start">
+            {hideExport ? null : (<>
             <Button
               variant="outline"
               className="gap-2"
@@ -199,6 +204,7 @@ export function PayrollDraftSection({ data, source, canEdit, issueReviews, previ
               {pdfBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
               Xuất PDF
             </Button>
+            </>)}
             {canAdjust ? (
               <Button variant="outline" className="gap-2" onClick={() => openAdjust(null)}>
                 <PencilLine className="h-4 w-4" />
@@ -569,5 +575,138 @@ function EmployeePreviewList({
       </div>
       {onAdjust ? <p className="text-xs text-muted-foreground">Bấm vào một người để điều chỉnh (bắt buộc ghi lý do).</p> : null}
     </div>
+  );
+}
+
+function downloadBlob(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function groupSlug(groups: readonly PayrollGroup[]): string {
+  return groups
+    .map((group) => group.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, ""))
+    .join("-");
+}
+
+/** Step 4 — confirm which groups go into the payroll file, then Excel or PDF. */
+export function PayrollExportDialog({
+  open,
+  onOpenChange,
+  data,
+  source,
+  issueReviews,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  data: BepBnPeriodData;
+  source: BepBnDataSource;
+  issueReviews: IssueReview[];
+}) {
+  const { toast } = useToast();
+  const [selected, setSelected] = useState<PayrollGroup[]>([]);
+  const [format, setFormat] = useState<"xlsx" | "pdf">("xlsx");
+  const [busy, setBusy] = useState(false);
+  const groups = useMemo(() => groupsPresent(data.employees), [data.employees]);
+  const counts = useMemo(() => groupCounts(data.employees), [data.employees]);
+  const employees = useMemo(
+    () => (selected.length === 0 ? data.employees : data.employees.filter((employee) => selected.includes(employee.group))),
+    [data.employees, selected],
+  );
+  const result = useMemo(
+    () =>
+      computePayroll({
+        period: data.period,
+        employees,
+        rows: data.rows,
+        measures: data.measures,
+        adjustments: data.adjustments,
+      }),
+    [data, employees],
+  );
+
+  const run = async () => {
+    setBusy(true);
+    try {
+      const notes = buildPayrollNotes(result.employees, data.adjustments, ADJUSTMENT_LABELS, issueReviews);
+      const full = comparePayroll(result, source.previousPayroll);
+      // The period-level change only makes sense for every group together.
+      const comparison = selected.length === 0 ? full : { ...full, total: null };
+      const rows = withChangeColumn(buildPayrollExportRows(data.period, result, notes, employees), comparison, source.previousPeriodCode);
+      const base = payrollExportFileName(data.period).replace(/\.xlsx$/, "");
+      const name = selected.length === 0 ? base : `${base}-${groupSlug(selected)}`;
+      if (format === "xlsx") {
+        const bytes = buildPayrollWorkbook(rows);
+        downloadBlob(new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), `${name}.xlsx`);
+      } else {
+        const { buildPayrollPdf } = await import("@/lib/payroll-bn/export-pdf.ts");
+        downloadBlob(await buildPayrollPdf(rows), `${name}.pdf`);
+      }
+      onOpenChange(false);
+    } catch (error) {
+      toast({
+        title: "Không xuất được bảng lương",
+        description: error instanceof Error ? error.message : "Vui lòng thử lại.",
+        variant: "destructive",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pill = (active: boolean) =>
+    cn(
+      "inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-full border px-4 text-sm font-medium transition-colors",
+      active ? "border-foreground bg-foreground text-background" : "border-border bg-background hover:bg-muted",
+    );
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[90vh] w-[calc(100vw-1rem)] overflow-y-auto sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Xuất bảng lương</DialogTitle>
+          <DialogDescription>{data.period.name}. Chọn nhóm nhân viên và định dạng file.</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <p className="text-sm font-medium">Nhóm nhân viên</p>
+            <GroupChips groups={groups} selected={selected} onChange={setSelected} counts={counts} />
+          </div>
+          <div className="space-y-2">
+            <p className="text-sm font-medium">Định dạng</p>
+            <div className="flex gap-2" role="group" aria-label="Định dạng file">
+              <button type="button" className={pill(format === "xlsx")} aria-pressed={format === "xlsx"} onClick={() => setFormat("xlsx")}>
+                <Download className="h-4 w-4" />
+                Excel
+              </button>
+              <button type="button" className={pill(format === "pdf")} aria-pressed={format === "pdf"} onClick={() => setFormat("pdf")}>
+                <FileText className="h-4 w-4" />
+                PDF
+              </button>
+            </div>
+          </div>
+          <div className="rounded-xl bg-muted/60 px-4 py-3 text-sm">
+            <p className="text-muted-foreground">{selected.length === 0 ? "Tất cả nhóm" : selected.join(", ")}</p>
+            <p className="mt-0.5">
+              <span className="font-semibold tabular-nums">{result.employees.length}</span> nhân viên · Tổng thực nhận{" "}
+              <span className="font-semibold tabular-nums">{formatVnd(result.total.netPayRounded)}</span>
+            </p>
+          </div>
+        </div>
+        <DialogFooter className="gap-2 sm:gap-0">
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+            Huỷ
+          </Button>
+          <Button className="gap-2" onClick={() => void run()} disabled={busy || result.employees.length === 0}>
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+            Xuất {format === "xlsx" ? "Excel" : "PDF"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
