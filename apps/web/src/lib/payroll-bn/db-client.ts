@@ -200,6 +200,22 @@ export interface BepBnEmployeeContactInput {
   active: boolean;
 }
 
+/** A bank account per employee code, shared by every payroll period. */
+export interface BepBnEmployeeBankAccount {
+  employeeCode: string;
+  bankName: string;
+  accountNumber: string;
+  accountHolder: string;
+  updatedAt: string;
+}
+
+export interface BepBnEmployeeBankAccountInput {
+  employeeCode: string;
+  bankName: string;
+  accountNumber: string;
+  accountHolder: string;
+}
+
 /** A manual shift start shared by an employee code across every period. */
 export interface BepBnEmployeeShift {
   employeeCode: string;
@@ -217,6 +233,16 @@ export interface BepBnEmployeeShiftInput {
 // ---------------------------------------------------------------------------
 
 const GENERIC_ERROR = "Không thực hiện được thao tác. Vui lòng thử lại.";
+const INVALID_BANK_ACCOUNT_MESSAGE =
+  "Thông tin tài khoản ngân hàng không hợp lệ (số tài khoản 6–20 chữ số).";
+const INVALID_BANK_NAME_MESSAGE = "Tên ngân hàng phải từ 2 đến 80 ký tự.";
+const INVALID_ACCOUNT_HOLDER_MESSAGE = "Tên chủ tài khoản phải từ 2 đến 120 ký tự.";
+
+function invalidBankAccountMessage(message: string): string {
+  if (message.includes("bank_name")) return INVALID_BANK_NAME_MESSAGE;
+  if (message.includes("account_holder")) return INVALID_ACCOUNT_HOLDER_MESSAGE;
+  return INVALID_BANK_ACCOUNT_MESSAGE;
+}
 
 /** Convert a PostgREST/Postgres error into a message an operator can act on. */
 export function describeDbError(error: unknown): string {
@@ -237,6 +263,7 @@ export function describeDbError(error: unknown): string {
     case "P0002":
       return "Không tìm thấy kỳ lương.";
     case "22023":
+      if (message.includes("invalid_bank_account")) return invalidBankAccountMessage(message);
       if (message.includes("payroll_bn_period_month_in_future")) {
         return "Không thể mở kỳ lương của tháng trong tương lai.";
       }
@@ -280,6 +307,7 @@ export function describeDbError(error: unknown): string {
   if (message.includes("payroll_bn_period_month_in_future")) {
     return "Không thể mở kỳ lương của tháng trong tương lai.";
   }
+  if (message.includes("invalid_bank_account")) return invalidBankAccountMessage(message);
   if (message.includes("payroll_bn_period_month_in_past")) {
     return "Không thể mở kỳ lương của tháng trước kỳ gần nhất.";
   }
@@ -1092,6 +1120,58 @@ export async function deleteEmployeeContact(client: BepBnClient, employeeCode: s
     .from("payroll_bn_employee_contacts")
     .delete()
     .eq("employee_code", code);
+  if (error) fail(error);
+}
+
+export async function fetchEmployeeBankAccounts(
+  client: BepBnClient,
+): Promise<BepBnEmployeeBankAccount[]> {
+  const { data, error } = await client.rpc("list_payroll_bn_employee_bank_accounts");
+  if (error) fail(error);
+
+  return asRows<Record<string, unknown>>(data)
+    .map((row) => ({
+      employeeCode: typeof row.employee_code === "string" ? row.employee_code : "",
+      bankName: typeof row.bank_name === "string" ? row.bank_name : "",
+      accountNumber: typeof row.account_number === "string" ? row.account_number : "",
+      accountHolder: typeof row.account_holder === "string" ? row.account_holder : "",
+      updatedAt: typeof row.updated_at === "string" ? row.updated_at : "",
+    }))
+    .filter((row) => row.employeeCode !== "");
+}
+
+export async function upsertEmployeeBankAccount(
+  client: BepBnClient,
+  input: BepBnEmployeeBankAccountInput,
+): Promise<void> {
+  const employeeCode = String(input.employeeCode ?? "").trim();
+  if (employeeCode === "") {
+    throw new Error("Thiếu mã nhân viên.");
+  }
+
+  // The RPC normalises whitespace, strips separators from the account number
+  // and uppercases the holder, so send the operator's input unchanged.
+  const { error } = await client.rpc("upsert_payroll_bn_employee_bank_account", {
+    p_employee_code: employeeCode,
+    p_bank_name: input.bankName,
+    p_account_number: input.accountNumber,
+    p_account_holder: input.accountHolder,
+  });
+  if (error) fail(error);
+}
+
+export async function deleteEmployeeBankAccount(
+  client: BepBnClient,
+  employeeCode: string,
+): Promise<void> {
+  const code = String(employeeCode ?? "").trim();
+  if (code === "") {
+    throw new Error("Thiếu mã nhân viên.");
+  }
+
+  const { error } = await client.rpc("delete_payroll_bn_employee_bank_account", {
+    p_employee_code: code,
+  });
   if (error) fail(error);
 }
 

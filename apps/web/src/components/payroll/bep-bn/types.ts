@@ -16,9 +16,13 @@ import type {
 } from "@/lib/payroll-bn/types.ts";
 import type { AnomalyCode } from "@/lib/payroll-bn/anomalies.ts";
 import type { IssueDecision, IssueReview } from "@/lib/payroll-bn/issue-review.ts";
-import type { BepBnEmployeeContact, BepBnEmployeeShift } from "@/lib/payroll-bn/db-client.ts";
+import type {
+  BepBnEmployeeBankAccount,
+  BepBnEmployeeContact,
+  BepBnEmployeeShift,
+} from "@/lib/payroll-bn/db-client.ts";
 
-export type { BepBnEmployeeContact, BepBnEmployeeShift };
+export type { BepBnEmployeeBankAccount, BepBnEmployeeContact, BepBnEmployeeShift };
 
 export interface BepBnPeriodSummary {
   id: string;
@@ -148,6 +152,21 @@ export interface BepBnDataSource {
   upsertContact: (input: { employeeCode: string; phone: string; active: boolean }) => Promise<void>;
   /** Remove the portal phone of one employee. */
   deleteContact: (employeeCode: string) => Promise<void>;
+  /** Bank accounts per employee code, shared by every payroll period. */
+  bankAccounts: BepBnEmployeeBankAccount[];
+  /** True while the bank-account list is being read. */
+  bankAccountsLoading: boolean;
+  /** Why the bank-account list could not be read, or null. */
+  bankAccountsError: string | null;
+  /** Create or replace the bank account of one employee. */
+  upsertBankAccount: (input: {
+    employeeCode: string;
+    bankName: string;
+    accountNumber: string;
+    accountHolder: string;
+  }) => Promise<void>;
+  /** Remove the bank account of one employee. */
+  deleteBankAccount: (employeeCode: string) => Promise<void>;
   /** Manual shift starts shared across periods (owner/payroll editors). */
   shifts: BepBnEmployeeShift[];
   /** Save or change the manual shift start of one employee. */

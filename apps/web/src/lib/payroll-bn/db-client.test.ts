@@ -8,9 +8,11 @@ import {
   deleteDeliveryExtra,
   getDeliveryUnitsByDay,
   describeDbError,
+  deleteEmployeeBankAccount,
   deleteEmployeeContact,
   deleteEmployeeShift,
   ensurePeriodForRows,
+  fetchEmployeeBankAccounts,
   fetchEmployeeContacts,
   fetchPublishedPayslipCount,
   getCurrentPeriod,
@@ -33,6 +35,7 @@ import {
   setPeriodStandardDays,
   syncGpsAttendanceForPeriod,
   upsertEmployee,
+  upsertEmployeeBankAccount,
   upsertEmployeeContact,
   upsertEmployeeShift,
   upsertIssueReview,
@@ -1967,4 +1970,168 @@ test("addAdjustment blocks non-net fields for a delivery employee", async () => 
     reason: "manual net",
   });
   assert.equal(inserted.length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// Employee bank accounts (RPC-only, shared across every period)
+// ---------------------------------------------------------------------------
+
+test("fetchEmployeeBankAccounts calls the list RPC and maps rows", async () => {
+  const calls: { table: string; op: string }[] = [];
+  const client = createFakeClient({
+    calls,
+    rpc: {
+      list_payroll_bn_employee_bank_accounts: () => ({
+        data: [
+          {
+            employee_code: "E01",
+            bank_name: "Vietcombank",
+            account_number: "0123456789",
+            account_holder: "NGUYEN VAN A",
+            updated_at: "2026-12-11T09:30:00.000Z",
+          },
+        ],
+        error: null,
+      }),
+    },
+  });
+
+  assert.deepEqual(await fetchEmployeeBankAccounts(client), [
+    {
+      employeeCode: "E01",
+      bankName: "Vietcombank",
+      accountNumber: "0123456789",
+      accountHolder: "NGUYEN VAN A",
+      updatedAt: "2026-12-11T09:30:00.000Z",
+    },
+  ]);
+  assert.deepEqual(calls, [
+    { table: "rpc:list_payroll_bn_employee_bank_accounts", op: "rpc" },
+  ]);
+});
+
+test("upsertEmployeeBankAccount sends the employee code and account fields to the RPC", async () => {
+  let args: Record<string, unknown> | undefined;
+  const client = createFakeClient({
+    rpc: {
+      upsert_payroll_bn_employee_bank_account: (input) => {
+        args = input;
+        return { data: null, error: null };
+      },
+    },
+  });
+
+  await upsertEmployeeBankAccount(client, {
+    employeeCode: " E01 ",
+    bankName: "Vietcombank",
+    accountNumber: "0123 456.789",
+    accountHolder: "Nguyễn Văn A",
+  });
+
+  assert.deepEqual(args, {
+    p_employee_code: "E01",
+    p_bank_name: "Vietcombank",
+    p_account_number: "0123 456.789",
+    p_account_holder: "Nguyễn Văn A",
+  });
+});
+
+test("upsertEmployeeBankAccount rejects a blank employee code before the DB", async () => {
+  const calls: { table: string; op: string }[] = [];
+  const client = createFakeClient({ calls });
+
+  await assert.rejects(
+    () =>
+      upsertEmployeeBankAccount(client, {
+        employeeCode: "   ",
+        bankName: "Vietcombank",
+        accountNumber: "0123456789",
+        accountHolder: "Nguyễn Văn A",
+      }),
+    /Thiếu mã nhân viên\./,
+  );
+  assert.equal(calls.length, 0);
+});
+
+test("upsertEmployeeBankAccount maps invalid_bank_account to the Vietnamese message", async () => {
+  const client = createFakeClient({
+    rpc: {
+      upsert_payroll_bn_employee_bank_account: () => ({
+        data: null,
+        error: { code: "22023", message: "invalid_bank_account" },
+      }),
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      upsertEmployeeBankAccount(client, {
+        employeeCode: "E01",
+        bankName: "Vietcombank",
+        accountNumber: "12ab",
+        accountHolder: "Nguyễn Văn A",
+      }),
+    /Thông tin tài khoản ngân hàng không hợp lệ \(số tài khoản 6–20 chữ số\)\./,
+  );
+});
+
+test("upsertEmployeeBankAccount points at an invalid bank name or holder", async () => {
+  const cases: [{ code: string; message: string }, RegExp][] = [
+    [
+      { code: "22023", message: "invalid_bank_account: bank_name" },
+      /Tên ngân hàng phải từ 2 đến 80 ký tự\./,
+    ],
+    [
+      { code: "22023", message: "invalid_bank_account: account_holder" },
+      /Tên chủ tài khoản phải từ 2 đến 120 ký tự\./,
+    ],
+  ];
+
+  for (const [error, pattern] of cases) {
+    const client = createFakeClient({
+      rpc: {
+        upsert_payroll_bn_employee_bank_account: () => ({ data: null, error }),
+      },
+    });
+    await assert.rejects(
+      () =>
+        upsertEmployeeBankAccount(client, {
+          employeeCode: "E01",
+          bankName: "Vietcombank",
+          accountNumber: "0123456789",
+          accountHolder: "Nguyễn Văn A",
+        }),
+      pattern,
+    );
+  }
+});
+
+test("deleteEmployeeBankAccount sends the employee code to the delete RPC", async () => {
+  let args: Record<string, unknown> | undefined;
+  const client = createFakeClient({
+    rpc: {
+      delete_payroll_bn_employee_bank_account: (input) => {
+        args = input;
+        return { data: null, error: null };
+      },
+    },
+  });
+
+  await deleteEmployeeBankAccount(client, " E01 ");
+  assert.deepEqual(args, { p_employee_code: "E01" });
+});
+
+test("describeDbError maps invalid bank account input", () => {
+  assert.equal(
+    describeDbError({ code: "22023", message: "invalid_bank_account" }),
+    "Thông tin tài khoản ngân hàng không hợp lệ (số tài khoản 6–20 chữ số).",
+  );
+  assert.equal(
+    describeDbError({ code: "22023", message: "invalid_bank_account: bank_name" }),
+    "Tên ngân hàng phải từ 2 đến 80 ký tự.",
+  );
+  assert.equal(
+    describeDbError({ code: "22023", message: "invalid_bank_account: account_holder" }),
+    "Tên chủ tài khoản phải từ 2 đến 120 ký tự.",
+  );
 });

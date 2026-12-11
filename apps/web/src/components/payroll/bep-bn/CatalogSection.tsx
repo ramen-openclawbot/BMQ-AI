@@ -26,7 +26,7 @@ import { cn } from "@/lib/utils";
 import type { EmploymentType, PayrollEmployee, PayrollGroup } from "@/lib/payroll-bn/types.ts";
 import { nextEmployeeCode } from "@/lib/payroll-bn/next-employee-code.ts";
 import { summarizeCatalog, type CatalogEmployeeSummary } from "@/lib/payroll-bn/catalog-summary.ts";
-import type { BepBnDataSource, BepBnEmployeeContact, BepBnPeriodData } from "./types";
+import type { BepBnDataSource, BepBnEmployeeBankAccount, BepBnEmployeeContact, BepBnPeriodData } from "./types";
 import { formatAdjustmentValue } from "./format";
 import { MissionGiftBar, MissionGiftButton, useMissionGifts } from "./MissionGift";
 
@@ -52,6 +52,7 @@ export function CatalogSection({ data, source, canEdit, canManagePhones = false 
   const [expanded, setExpanded] = useState<string | null>(null);
   const contactByCode = new Map(source.contacts.map((contact) => [contact.employeeCode, contact]));
   const shiftByCode = new Map((source.shifts ?? []).map((shift) => [shift.employeeCode, shift.shiftStart]));
+  const bankByCode = new Map((source.bankAccounts ?? []).map((account) => [account.employeeCode, account]));
   const canChange = canEdit && data.period.status !== "locked";
   const canOpenEditor = canChange || canManagePhones;
   // Gifts follow the active mission campaign, not the period lock.
@@ -232,6 +233,8 @@ export function CatalogSection({ data, source, canEdit, canManagePhones = false 
                                   onEdit={() => setPhoneFor(item.employee)}
                                   name={item.employee.name}
                                 />
+                                <p className="mt-1.5 text-xs text-muted-foreground">Tài khoản ngân hàng</p>
+                                <BankCell account={bankByCode.get(item.employee.code)} />
                               </div>
                               <MissionGiftButton gifts={gifts} employee={item.employee} />
                             </div>
@@ -257,6 +260,7 @@ export function CatalogSection({ data, source, canEdit, canManagePhones = false 
           source={source}
           canManagePhones={canManagePhones}
           contact={editing ? contactByCode.get(editing.code) : undefined}
+          bankAccount={editing ? bankByCode.get(editing.code) : undefined}
           shiftStart={editing ? shiftByCode.get(editing.code) : undefined}
           payrollLocked={!canChange}
         />
@@ -500,6 +504,7 @@ function EmployeeDialog({
   source,
   canManagePhones = false,
   contact,
+  bankAccount,
   shiftStart,
   payrollLocked = false,
 }: {
@@ -510,6 +515,7 @@ function EmployeeDialog({
   source: BepBnDataSource;
   canManagePhones?: boolean;
   contact?: BepBnEmployeeContact;
+  bankAccount?: BepBnEmployeeBankAccount;
   shiftStart?: string;
   /** Locked period: salary fields are read-only; phone, login and shift stay editable. */
   payrollLocked?: boolean;
@@ -521,6 +527,8 @@ function EmployeeDialog({
     ...data.employees.map((item) => item.code),
     ...source.previousEmployees.map((item) => item.code),
     ...source.contacts.map((item) => item.employeeCode),
+    // A bank account outlives periods: never hand its code to a new hire.
+    ...(source.bankAccounts ?? []).map((item) => item.employeeCode),
   ];
   const freshForm = () => {
     const base = toForm(employee);
@@ -538,6 +546,10 @@ function EmployeeDialog({
   const [loginActive, setLoginActive] = useState(contact?.active ?? true);
   // Manual shift start shared across periods (payroll_bn_employee_shifts).
   const [shift, setShift] = useState(shiftStart ?? "");
+  // Bank account shared across periods (payroll_bn_employee_bank_accounts).
+  const [bankName, setBankName] = useState(bankAccount?.bankName ?? "");
+  const [bankNumber, setBankNumber] = useState(bankAccount?.accountNumber ?? "");
+  const [bankHolder, setBankHolder] = useState(bankAccount?.accountHolder ?? "");
 
   const [lastOpen, setLastOpen] = useState(open);
   if (open !== lastOpen) {
@@ -550,6 +562,9 @@ function EmployeeDialog({
       setPhone(contact ? displayPhone(contact.phone) : "");
       setLoginActive(contact?.active ?? true);
       setShift(shiftStart ?? "");
+      setBankName(bankAccount?.bankName ?? "");
+      setBankNumber(bankAccount?.accountNumber ?? "");
+      setBankHolder(bankAccount?.accountHolder ?? "");
     }
   }
 
@@ -576,6 +591,14 @@ function EmployeeDialog({
     deliveryUnitBase: amounts.deliveryUnitBase === "invalid" ? "Số không hợp lệ." : null,
     endDate: form.endDate && form.startDate && form.endDate < form.startDate ? "Ngày nghỉ phải sau ngày bắt đầu." : null,
     shift: shift.trim() !== "" && !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(shift.trim()) ? "Nhập giờ dạng HH:MM, ví dụ 07:00." : null,
+    bank: (() => {
+      const any = bankName.trim() || bankNumber.trim() || bankHolder.trim();
+      if (!any) return null;
+      if (bankName.trim().length < 2) return "Nhập tên ngân hàng.";
+      if (!/^[0-9]{6,20}$/.test(bankNumber.replace(/[\s.-]/g, ""))) return "Số tài khoản 6–20 chữ số.";
+      if (bankHolder.trim().length < 2) return "Nhập tên chủ tài khoản.";
+      return null;
+    })(),
   };
   const valid = Object.values(errors).every((error) => error === null);
 
@@ -620,6 +643,16 @@ function EmployeeDialog({
         if (trimmedPhone === "" && contact) await source.deleteContact(code);
         else if (trimmedPhone !== "") await source.upsertContact({ employeeCode: code, phone: trimmedPhone, active: loginActive });
       }
+      const bankFilled = bankName.trim() !== "" || bankNumber.trim() !== "" || bankHolder.trim() !== "";
+      const bankChanged = bankAccount
+        ? bankName.trim() !== bankAccount.bankName ||
+          bankNumber.replace(/[\s.-]/g, "") !== bankAccount.accountNumber ||
+          bankHolder.trim().toUpperCase() !== bankAccount.accountHolder
+        : bankFilled;
+      if (canManagePhones && bankChanged) {
+        if (!bankFilled && bankAccount) await source.deleteBankAccount(code);
+        else if (bankFilled) await source.upsertBankAccount({ employeeCode: code, bankName, accountNumber: bankNumber, accountHolder: bankHolder });
+      }
       const nextShift = shift.trim();
       if (canManagePhones && nextShift !== (shiftStart ?? "")) {
         if (nextShift === "") await source.deleteShift(code);
@@ -629,7 +662,7 @@ function EmployeeDialog({
       onOpenChange(false);
     } catch (error) {
       toast({
-        title: "Đã lưu nhân viên nhưng chưa lưu được số điện thoại hoặc giờ vào ca",
+        title: "Đã lưu nhân viên nhưng chưa lưu được số điện thoại, tài khoản ngân hàng hoặc giờ vào ca",
         description: error instanceof Error ? error.message : "Vui lòng thử lại.",
         variant: "destructive",
       });
@@ -795,6 +828,32 @@ function EmployeeDialog({
               </div>
             </div>
           ) : null}
+          {canManagePhones ? (
+            <div className="space-y-3 rounded-lg border bg-muted/30 p-3 sm:col-span-2">
+              <div>
+                <p className="text-sm font-medium">Tài khoản ngân hàng</p>
+                <p className="text-xs text-muted-foreground">Dùng chung mọi kỳ để chuyển lương. Kế toán chi lương xem được, không sửa được.</p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Label htmlFor="bep-bn-emp-bank">Ngân hàng</Label>
+                  <Input id="bep-bn-emp-bank" autoComplete="off" value={bankName} onChange={(event) => setBankName(event.target.value)} placeholder="VD: Vietcombank" />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="bep-bn-emp-bank-number">Số tài khoản</Label>
+                  <Input id="bep-bn-emp-bank-number" inputMode="numeric" autoComplete="off" value={bankNumber} onChange={(event) => setBankNumber(event.target.value)} placeholder="Chỉ gồm chữ số" />
+                </div>
+                <div className="space-y-2 sm:col-span-2">
+                  <Label htmlFor="bep-bn-emp-bank-holder">Tên chủ tài khoản</Label>
+                  <Input id="bep-bn-emp-bank-holder" autoComplete="off" value={bankHolder} onChange={(event) => setBankHolder(event.target.value)} placeholder="VD: NGUYEN VAN A" />
+                </div>
+              </div>
+              {show(errors.bank)}
+              {bankAccount && !bankName.trim() && !bankNumber.trim() && !bankHolder.trim() ? (
+                <p className="text-xs text-destructive">Để trống cả 3 ô rồi Lưu sẽ xoá tài khoản ngân hàng của nhân viên này.</p>
+              ) : null}
+            </div>
+          ) : null}
         </div>
         <DialogFooter className="gap-2 sm:gap-0">
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
@@ -807,6 +866,16 @@ function EmployeeDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** "Vietcombank · ****6789" — the full number shows in the edit dialog only. */
+function BankCell({ account }: { account?: BepBnEmployeeBankAccount }) {
+  if (!account) return <p className="text-sm text-muted-foreground">Chưa có</p>;
+  return (
+    <p className="truncate text-sm font-medium tabular-nums" title={account.accountHolder}>
+      {account.bankName} · ****{account.accountNumber.slice(-4)}
+    </p>
   );
 }
 

@@ -11,9 +11,11 @@ import { useAuth } from "@/contexts/AuthContext";
 import {
   addAdjustment,
   createPeriod,
+  deleteEmployeeBankAccount,
   deleteEmployeeContact,
   deleteEmployeeShift,
   ensurePeriodForRows,
+  fetchEmployeeBankAccounts,
   fetchEmployeeContacts,
   fetchPublishedPayslipCount,
   getCurrentPeriod,
@@ -30,6 +32,7 @@ import {
   setPeriodStandardDays,
   syncGpsAttendanceForPeriod,
   upsertEmployee,
+  upsertEmployeeBankAccount,
   upsertEmployeeContact,
   upsertEmployeeShift,
   upsertIssueReview,
@@ -66,6 +69,7 @@ const previousPayrollQueryKey = (periodId: string) =>
   ["payroll-bn", "previous-payroll", periodId] as const;
 const issueReviewsQueryKey = (periodId: string) => ["payroll-bn", "issue-reviews", periodId] as const;
 const contactsQueryKey = ["payroll-bn", "contacts"] as const;
+const bankAccountsQueryKey = ["payroll-bn", "bank-accounts"] as const;
 const shiftsQueryKey = ["payroll-bn", "employee-shifts"] as const;
 const publishedCountQueryKey = (periodId: string) =>
   ["payroll-bn", "published-count", periodId] as const;
@@ -84,7 +88,7 @@ interface PreviousPayroll {
 
 export const useBepBnData: UseBepBnData = (periodId) => {
   const queryClient = useQueryClient();
-  const { canEditModule } = useAuth();
+  const { canAccessModule, canEditModule, isOwner } = useAuth();
   // The generated Database type does not know the payroll_bn_* tables yet, so
   // the real client is cast once into the local shape used by db-client.
   const client = supabase as unknown as BepBnClient;
@@ -92,6 +96,14 @@ export const useBepBnData: UseBepBnData = (periodId) => {
   const gpsSyncedPeriodsRef = useRef<Set<string>>(new Set());
   // Periods whose GPS sync is still running; approve/lock must not race it.
   const gpsSyncPendingRef = useRef<Set<string>>(new Set());
+
+  // The list RPC allows owner, payroll edit and salary_cash view/edit. Do not
+  // send it for roles that would only receive insufficient_privilege.
+  const canListBankAccounts =
+    isOwner ||
+    canEditModule("payroll") ||
+    canAccessModule("salary_cash") ||
+    canEditModule("salary_cash");
 
   const periodsQuery = useQuery({
     queryKey: PERIODS_QUERY_KEY,
@@ -218,6 +230,14 @@ export const useBepBnData: UseBepBnData = (periodId) => {
     retry: 1,
   });
 
+  const bankAccountsQuery = useQuery({
+    queryKey: bankAccountsQueryKey,
+    queryFn: () => fetchEmployeeBankAccounts(client),
+    enabled: canListBankAccounts,
+    staleTime: 30_000,
+    retry: 1,
+  });
+
   const shiftsQuery = useQuery({
     queryKey: shiftsQueryKey,
     queryFn: () => listEmployeeShifts(client),
@@ -257,6 +277,9 @@ export const useBepBnData: UseBepBnData = (periodId) => {
   };
   const invalidateContacts = () => {
     void queryClient.invalidateQueries({ queryKey: ["payroll-bn", "contacts"] });
+  };
+  const invalidateBankAccounts = () => {
+    void queryClient.invalidateQueries({ queryKey: ["payroll-bn", "bank-accounts"] });
   };
   const invalidateShifts = () => {
     void queryClient.invalidateQueries({ queryKey: ["payroll-bn", "employee-shifts"] });
@@ -485,6 +508,21 @@ export const useBepBnData: UseBepBnData = (periodId) => {
     onSuccess: () => invalidateContacts(),
   });
 
+  const upsertBankAccountMutation = useMutation({
+    mutationFn: (input: {
+      employeeCode: string;
+      bankName: string;
+      accountNumber: string;
+      accountHolder: string;
+    }) => upsertEmployeeBankAccount(client, input),
+    onSuccess: () => invalidateBankAccounts(),
+  });
+
+  const deleteBankAccountMutation = useMutation({
+    mutationFn: (employeeCode: string) => deleteEmployeeBankAccount(client, employeeCode),
+    onSuccess: () => invalidateBankAccounts(),
+  });
+
   const upsertShiftMutation = useMutation({
     mutationFn: (input: { employeeCode: string; shiftStart: string }) =>
       upsertEmployeeShift(client, input),
@@ -532,6 +570,11 @@ export const useBepBnData: UseBepBnData = (periodId) => {
     contacts: contactsQuery.data ?? [],
     upsertContact: (input) => upsertContactMutation.mutateAsync(input),
     deleteContact: (employeeCode) => deleteContactMutation.mutateAsync(employeeCode),
+    bankAccounts: canListBankAccounts ? bankAccountsQuery.data ?? [] : [],
+    bankAccountsLoading: canListBankAccounts && bankAccountsQuery.isLoading,
+    bankAccountsError: canListBankAccounts && bankAccountsQuery.error ? errorMessage(bankAccountsQuery.error) : null,
+    upsertBankAccount: (input) => upsertBankAccountMutation.mutateAsync(input),
+    deleteBankAccount: (employeeCode) => deleteBankAccountMutation.mutateAsync(employeeCode),
     shifts: shiftsQuery.data ?? [],
     upsertShift: (input) => upsertShiftMutation.mutateAsync(input),
     deleteShift: (employeeCode) => deleteShiftMutation.mutateAsync(employeeCode),
