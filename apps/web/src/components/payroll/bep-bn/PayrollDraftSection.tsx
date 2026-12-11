@@ -124,6 +124,11 @@ export function PayrollDraftSection({ data, source, canEdit, issueReviews, previ
   };
 
   const [approving, setApproving] = useState(false);
+  // Group filter shared by the summary line and the employee list.
+  const [selectedGroups, setSelectedGroups] = useState<PayrollGroup[]>([]);
+  const filteredLines =
+    selectedGroups.length === 0 ? result.employees : result.employees.filter((line) => selectedGroups.includes(line.group));
+  const filteredTotal = filteredLines.reduce((sum, line) => sum + line.netPayRounded, 0n);
   const approveFromPreview = async () => {
     if (!preview?.onApprove) return;
     setApproving(true);
@@ -207,9 +212,10 @@ export function PayrollDraftSection({ data, source, canEdit, issueReviews, previ
             <p className="text-sm text-muted-foreground">Kỳ này chưa có danh mục nhân viên.</p>
           ) : (
             <p className="text-sm text-muted-foreground">
-              {result.employees.length} nhân viên. Tổng thực nhận{" "}
-              <span className="font-semibold text-foreground tabular-nums">{formatVnd(result.total.netPayRounded)}</span>
-              {comparison.total !== null ? (
+              {selectedGroups.length > 0 ? `${selectedGroups.join(", ")} · ` : ""}
+              {filteredLines.length} nhân viên. Tổng thực nhận{" "}
+              <span className="font-semibold text-foreground tabular-nums">{formatVnd(filteredTotal)}</span>
+              {selectedGroups.length === 0 && comparison.total !== null ? (
                 <>
                   {" · "}
                   <span
@@ -228,6 +234,8 @@ export function PayrollDraftSection({ data, source, canEdit, issueReviews, previ
           )}
           {result.employees.length > 0 ? (
             <EmployeePreviewList
+              selected={selectedGroups}
+              onSelectedChange={setSelectedGroups}
               lines={result.employees}
               comparison={comparison.byEmployee}
               onAdjust={canAdjust ? (code) => openAdjust(code) : null}
@@ -467,15 +475,18 @@ const PREVIEW_QTY = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 })
 
 /** On-screen check of every employee: work days, late minutes and net pay. */
 function EmployeePreviewList({
+  selected,
+  onSelectedChange,
   lines,
   comparison,
   onAdjust,
 }: {
+  selected: PayrollGroup[];
+  onSelectedChange: (next: PayrollGroup[]) => void;
   lines: PayrollEmployeeLine[];
   comparison: Map<string, number | null>;
   onAdjust: ((employeeCode: string) => void) | null;
 }) {
-  const [selected, setSelected] = useState<PayrollGroup[]>([]);
   const groups = useMemo(() => groupsPresent(lines), [lines]);
   const counts = useMemo(() => groupCounts(lines), [lines]);
   const order = (group: string) => {
@@ -496,7 +507,7 @@ function EmployeePreviewList({
 
   return (
     <div className="mt-4 space-y-3">
-      <GroupChips groups={groups} selected={selected} onChange={setSelected} counts={counts} />
+      <GroupChips groups={groups} selected={selected} onChange={onSelectedChange} counts={counts} />
       <div className="overflow-hidden rounded-xl border">
         <div className="hidden grid-cols-[minmax(12rem,1fr)_7.5rem_6.5rem_8.5rem_5rem] gap-3 border-b bg-muted/50 px-3 py-2 text-xs font-medium text-muted-foreground md:grid">
           <span>Nhân viên</span>
