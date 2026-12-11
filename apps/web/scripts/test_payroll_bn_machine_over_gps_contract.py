@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Static contracts for machine-over-GPS + automatic GPS attendance fill.
+"""Static contracts for the Bếp BN attendance source precedence.
 
-Checks the new migration, the client RPC wrapper and its node tests without
-touching a database.
+Each function is validated against the latest migration that defines it: the
+GPS-over-machine migration for the functions whose behaviour changed, and the
+machine-over-GPS migration for the unchanged automatic paths. No database is
+touched.
 """
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MIGRATION = (
-    ROOT
-    / "supabase/migrations/20261210200000_payroll_bn_machine_over_gps_auto_sync.sql"
+MIGRATIONS = ROOT / "supabase/migrations"
+OLD_MIGRATION = MIGRATIONS / "20261210200000_payroll_bn_machine_over_gps_auto_sync.sql"
+NEW_MIGRATIONS = sorted(
+    MIGRATIONS.glob("2026121115*_payroll_bn_gps_over_machine.sql")
 )
 DB_CLIENT = ROOT / "src/lib/payroll-bn/db-client.ts"
 DB_CLIENT_TEST = ROOT / "src/lib/payroll-bn/db-client.test.ts"
@@ -51,8 +54,20 @@ def read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def sql() -> str:
-    return read(MIGRATION).lower()
+def new_migration() -> Path:
+    assert len(NEW_MIGRATIONS) == 1, (
+        "Expected exactly one 2026121115*_payroll_bn_gps_over_machine migration, "
+        f"found {[p.name for p in NEW_MIGRATIONS]}"
+    )
+    return NEW_MIGRATIONS[0]
+
+
+def old_sql() -> str:
+    return read(OLD_MIGRATION).lower()
+
+
+def new_sql() -> str:
+    return read(new_migration()).lower()
 
 
 def assert_contains(text: str, needle: str, label: str) -> None:
@@ -65,8 +80,8 @@ def function_body(text: str, name: str) -> str:
     return text[start:end]
 
 
-def test_machine_import_replaces_gps_rows() -> None:
-    s = sql()
+def test_machine_import_keeps_usable_gps_rows() -> None:
+    s = new_sql()
     body = function_body(s, "payroll_bn_import_attendance")
 
     assert MACHINE_SIGNATURE in s, "payroll_bn_import_attendance signature changed"
@@ -83,25 +98,105 @@ def test_machine_import_replaces_gps_rows() -> None:
         ("r.employee_code = incoming.value->>'employee_code'", "same employee"),
         ("r.work_date = (incoming.value->>'work_date')::date", "same work date"),
         (
+            "(r.check_in is null and r.check_out is null)",
+            "blank GPS rows are replaceable",
+        ),
+        (
+            "(r.check_in is null or r.check_out is null)",
+            "partial GPS rows are replaceable only against a complete machine row",
+        ),
+        (
             "nullif(incoming.value->>'check_in', '') is not null",
-            "machine check-in must be usable",
+            "incoming machine check-in must be complete",
         ),
         (
             "nullif(incoming.value->>'check_out', '') is not null",
-            "machine check-out must be usable",
+            "incoming machine check-out must be complete",
         ),
-        ("delete from public.payroll_bn_issue_reviews", "stale reviews are cleared"),
+        ("delete from public.payroll_bn_issue_reviews", "replaced days lose reviews"),
         ("row_count = (", "GPS import row_count is recomputed"),
         ("row_count = v_inserted", "machine import history reports saved rows"),
         ("for update", "machine import locks the period row"),
-        ("where not (", "blank/partial rows are filtered from the insert"),
-        ("or nullif(value->>'check_out', '') is null", "partial machine rows are skipped"),
-        ("kept_import.source = 'gps'", "insert skips only when a GPS row survives"),
+        ("where not exists (", "machine insert is guarded by a surviving row"),
+        (
+            "from public.payroll_bn_attendance_rows kept",
+            "the surviving row may be GPS or machine",
+        ),
     ]:
         assert_contains(body, needle, label)
 
-    assert_contains(body, "or r.check_in is null\n        or r.check_out is null", "partial machine row replaces only an incomplete GPS row")
-    assert_contains(body, "or nullif(incoming.value->>'check_out', '') is not null\n      )", "machine row must carry a punch")
+    # A blank GPS row is replaced only when the incoming machine row carries a
+    # punch; a blank-for-blank swap must not reset approval.
+    delete_block = body[delete_at:insert_at]
+    blank_at = delete_block.index("(r.check_in is null and r.check_out is null)")
+    blank_branch = delete_block[blank_at : blank_at + 300]
+    assert "nullif(incoming.value->>'check_in', '') is not null" in blank_branch
+    assert "or nullif(incoming.value->>'check_out', '') is not null" in blank_branch
+
+    # A newer machine row with a punch replaces an older machine row, but only
+    # when the punches actually differ.
+    for needle, label in [
+        (
+            "coalesce(i.source, 'machine') <> 'gps'",
+            "only machine rows are replaced by a newer machine file",
+        ),
+        (
+            "r.check_in is distinct from nullif(incoming.value->>'check_in', '')::time",
+            "identical machine check-in keeps the old row and its reviews",
+        ),
+        (
+            "r.check_out is distinct from nullif(incoming.value->>'check_out', '')::time",
+            "identical machine check-out keeps the old row and its reviews",
+        ),
+        ("cleared_machine_reviews", "replaced machine rows lose reviews"),
+        (
+            "array_agg(distinct replaced_machine.import_id)",
+            "the OUT column import_id is qualified to avoid ambiguity",
+        ),
+        (
+            "v_replaced_machine_imports",
+            "affected machine imports are collected for the recount",
+        ),
+    ]:
+        assert_contains(body, needle, label)
+
+    # A machine upload that stores nothing leaves no empty import and does not
+    # reset approval.
+    zero_at = body.index("if v_inserted = 0 then")
+    approval_at = body.index("attendance_approved_at = null")
+    assert zero_at < approval_at, (
+        "the machine 0-row cleanup must run before the approval reset"
+    )
+    zero_block = body[zero_at : body.index("end if;", zero_at)]
+    assert "delete from public.payroll_bn_attendance_imports" in zero_block
+    assert "return query select null::uuid, 0, false" in zero_block
+    assert "attendance_approved_at = null" not in zero_block
+
+    # The insert is guarded by any surviving row and never by a DB conflict.
+    insert_block = body[insert_at:]
+    assert "kept_import.source = 'gps'" not in insert_block, (
+        "the guard must cover a surviving machine row too"
+    )
+    assert "on conflict (period_id, employee_code, work_date) do nothing" not in body, (
+        "the machine import must use plain insert semantics guarded by NOT EXISTS"
+    )
+
+    # The old machine-wins delete must be gone: a complete machine row is no
+    # longer enough on its own to erase a GPS row.
+    old_machine_wins = """and (
+        (
+          nullif(incoming.value->>'check_in', '') is not null
+          and nullif(incoming.value->>'check_out', '') is not null
+        )
+        or r.check_in is null
+        or r.check_out is null
+      )"""
+    assert old_machine_wins not in body, "machine-wins delete must be removed"
+
+    assert (
+        "and exists (\n      select 1\n      from public.payroll_bn_attendance_rows kept"
+        not in body
+    ), "the old partial-machine insert filter must be gone"
 
     # Existing guards must still run first.
     permission_at = body.index("insufficient_privilege")
@@ -110,8 +205,23 @@ def test_machine_import_replaces_gps_rows() -> None:
     assert locked_at < delete_at, "locked guard must run before the delete"
 
 
+def test_no_merge_state_remains() -> None:
+    s = new_sql()
+    for needle in [
+        "with candidates",
+        "has_schedule",
+        "merged_check",
+        "merged_in",
+        "merged_out",
+        "previous_",
+    ]:
+        assert needle not in s, f"merge/carry-over state must be gone: {needle!r}"
+    for needle in ["coalesce(m.", "merged as ("]:
+        assert needle not in s, f"merge statement must be gone: {needle!r}"
+
+
 def test_internal_function_is_private() -> None:
-    s = sql()
+    s = new_sql()
     body = function_body(s, "payroll_bn_import_gps_rows_internal")
 
     assert INTERNAL_SIGNATURE in s, "internal GPS import signature changed"
@@ -120,13 +230,33 @@ def test_internal_function_is_private() -> None:
     assert "insufficient_privilege" not in body, "permission check belongs to the public RPC"
     assert "_actor" in body, "internal import must accept the acting user"
     assert "for update" in body, "GPS import must lock the period row"
-    assert "replaced_blank" in body, "blank machine rows are replaceable by GPS"
-    assert "r.check_in is null" in body and "r.check_out is null" in body, (
-        "only rows with both punches empty are replaced"
-    )
+    assert "replaced_blank" not in body, "the old blank-only delete must be gone"
     assert "coalesce(ri.source, 'machine') <> 'gps'" in body, (
-        "blank GPS rows are not rewritten"
+        "GPS rows are never deleted by the GPS import"
     )
+    assert "and not (" in body, "replaceable machine rows are selected with a not(...) rule"
+    assert "delete from public.payroll_bn_issue_reviews" in body, (
+        "replaced machine days lose reviews"
+    )
+    assert "row_count = (" in body, "replaced machine imports are recounted"
+    assert "v_replaced_imports" in body, "affected machine imports are collected"
+    assert "on conflict (period_id, employee_code, work_date) do nothing" in body, (
+        "row insert keeps its conflict safety net"
+    )
+    assert "jsonb_array_length(v_to_insert) = 0" in body, (
+        "an empty GPS pull must return before creating an import"
+    )
+
+    zero_at = body.index("if v_inserted = 0 then")
+    approval_at = body.index("attendance_approved_at = null")
+    assert zero_at < approval_at, (
+        "the 0-row cleanup must run before the approval reset"
+    )
+    zero_block = body[zero_at : body.index("end if;", zero_at)]
+    assert "delete from public.payroll_bn_attendance_imports" in zero_block, (
+        "a 0-row insert must delete the empty import row"
+    )
+    assert "'import_id', null" in zero_block, "a 0-row insert returns no import id"
 
     assert_contains(
         s,
@@ -140,7 +270,7 @@ def test_internal_function_is_private() -> None:
 
 
 def test_public_gps_import_keeps_signature_and_delegates() -> None:
-    s = sql()
+    s = old_sql()
     body = function_body(s, "import_payroll_bn_gps_attendance")
 
     assert GPS_IMPORT_SIGNATURE in s, "public GPS import signature changed"
@@ -161,7 +291,7 @@ def test_public_gps_import_keeps_signature_and_delegates() -> None:
 
 
 def test_auto_sync_skips_approved_and_locked() -> None:
-    s = sql()
+    s = old_sql()
     body = function_body(s, "payroll_bn_auto_sync_gps_attendance")
 
     assert "security definer" in body, "auto-sync must be security definer"
@@ -194,7 +324,7 @@ def test_auto_sync_skips_approved_and_locked() -> None:
 
 
 def test_on_open_sync_skips_approved_and_locked() -> None:
-    s = sql()
+    s = old_sql()
     body = function_body(s, "payroll_bn_sync_gps_attendance_for_period")
 
     assert "security definer" in body, "on-open sync must be security definer"
@@ -229,8 +359,8 @@ returns jsonb"""
     ), "on-open sync must be granted to authenticated only"
 
 
-def test_gps_times_are_truncated_to_seconds() -> None:
-    s = sql()
+def test_gps_builder_applies_gps_wins_rule() -> None:
+    s = new_sql()
     builder = function_body(s, "payroll_bn_gps_attendance_rows")
 
     assert GPS_ROWS_SIGNATURE in s, "GPS row builder signature changed"
@@ -244,20 +374,59 @@ def test_gps_times_are_truncated_to_seconds() -> None:
         "then (date_trunc('second', b.check_out_at at time zone 'asia/ho_chi_minh'))::time",
         "check-out truncated to seconds",
     )
-    assert_contains(
-        builder,
-        "or exists (\n                select 1\n"
-        "                from public.payroll_bn_attendance_imports ri\n"
-        "                where ri.id = r.import_id\n"
-        "                  and ri.source = 'gps'\n"
-        "              )",
-        "blank GPS rows still count as already present",
-    )
 
-    # Existing rows written by earlier GPS imports are fixed once, but never
-    # in approved or locked periods.
-    update_at = s.index("update public.payroll_bn_attendance_rows r")
-    update_body = s[update_at : s.index(";", update_at)]
+    for needle, label in [
+        (
+            "join public.payroll_bn_attendance_imports ri",
+            "already_in_period reads the existing row source",
+        ),
+        ("ri.source = 'gps'", "existing GPS rows are never replaceable"),
+        (
+            "(r.check_in is not null or r.check_out is not null)",
+            "any punch on the machine row blocks a blank GPS candidate",
+        ),
+        (
+            "(t.check_in_time is null and t.check_out_time is null)",
+            "a blank GPS candidate never replaces machine punches",
+        ),
+        (
+            "(t.check_in_time is null or t.check_out_time is null)",
+            "GPS candidate has fewer than two punches",
+        ),
+        (
+            "r.check_in is not null",
+            "a complete machine row is only kept against a partial GPS row",
+        ),
+        (
+            "r.check_out is not null",
+            "a complete machine row is only kept against a partial GPS row",
+        ),
+        ("'check_in', t.check_in_time", "GPS check-in is stored as-is"),
+        ("'check_out', t.check_out_time", "GPS check-out is stored as-is"),
+        (
+            "and b.check_out_at > b.check_in_at",
+            "an out at or before the in is dropped (no overnight shifts at Bếp BN)",
+        ),
+    ]:
+        assert_contains(builder, needle, label)
+
+    assert "b.check_out_at > b.check_in_at" in builder, (
+        "a reversed GPS pair must be dropped"
+    )
+    for needle in ["merged_check", "previous_", "has_schedule", "with candidates"]:
+        assert needle not in builder, f"merge/carry-over state must be gone: {needle!r}"
+
+    assert (
+        "or exists (\n                select 1\n"
+        "                from public.payroll_bn_attendance_imports ri"
+        not in builder
+    ), "the old blank-GPS already_in_period clause must be gone"
+
+    # Existing rows written by earlier GPS imports were fixed once by the
+    # previous migration, but never in approved or locked periods.
+    old = old_sql()
+    update_at = old.index("update public.payroll_bn_attendance_rows r")
+    update_body = old[update_at : old.index(";", update_at)]
     assert "i.source = 'gps'" in update_body, "only GPS-sourced rows are updated"
     assert "public.payroll_bn_periods p" in update_body, "period state is joined"
     assert "p.status <> 'locked'" in update_body, "locked periods are skipped"
@@ -266,34 +435,53 @@ def test_gps_times_are_truncated_to_seconds() -> None:
 
 
 def test_public_rpc_signatures_unchanged() -> None:
-    s = sql()
+    new = new_sql()
+    old = old_sql()
 
-    # These two are read-only helpers redefined unchanged elsewhere; the new
-    # migration must not touch them.
-    assert "create or replace function public.preview_payroll_bn_gps_attendance" not in s, (
-        "preview_payroll_bn_gps_attendance must not be redefined"
-    )
-    assert "create or replace function public.payroll_bn_gps_admin_allowed" not in s, (
-        "payroll_bn_gps_admin_allowed must not be redefined"
-    )
+    for name, signature in [
+        ("payroll_bn_import_attendance", MACHINE_SIGNATURE),
+        ("payroll_bn_gps_attendance_rows", GPS_ROWS_SIGNATURE),
+        ("payroll_bn_import_gps_rows_internal", INTERNAL_SIGNATURE),
+    ]:
+        assert signature in new, f"{name} signature changed in the new migration"
+        assert signature in old, f"{name} did not match the previous definition"
+
+    # Functions whose behaviour did not change must not be redefined.
+    for name in [
+        "preview_payroll_bn_gps_attendance",
+        "payroll_bn_gps_admin_allowed",
+        "import_payroll_bn_gps_attendance",
+        "payroll_bn_auto_sync_gps_attendance",
+        "payroll_bn_sync_gps_attendance_for_period",
+        "payroll_bn_set_attendance_approved",
+    ]:
+        assert f"create or replace function public.{name}" not in new, (
+            f"{name} must not be redefined by the new migration"
+        )
 
     assert_contains(
-        s,
+        new,
         "grant execute on function public.payroll_bn_import_attendance(uuid, text, text, jsonb)\n"
         "  to authenticated;",
         "machine import grant",
     )
     assert_contains(
-        s,
+        new,
         "grant execute on function public.payroll_bn_gps_attendance_rows(uuid, date, date)\n"
         "  to service_role;",
         "GPS row builder grant",
     )
-    assert " to anon" not in s, "nothing may be granted to anon"
+    assert_contains(
+        old,
+        "grant execute on function public.payroll_bn_import_attendance(uuid, text, text, jsonb)\n"
+        "  to authenticated;",
+        "machine import previous grant",
+    )
+    assert " to anon" not in new, "nothing may be granted to anon"
 
 
 def test_approval_rejects_newer_imports() -> None:
-    s = sql()
+    s = old_sql()
     signature = """create or replace function public.payroll_bn_set_attendance_approved(
   _period_id uuid,
   _approved boolean,
@@ -318,23 +506,20 @@ returns void"""
         "  to authenticated;",
         "guarded approve grant",
     )
-    # The existing two-argument RPC keeps its signature.
     assert (
-        "create or replace function public.payroll_bn_set_attendance_approved(\n"
-        "  _period_id uuid,\n"
-        "  _approved boolean\n"
-        ")\n"
-        "returns void" not in s
-    ), "the existing two-argument approve RPC must not be redefined"
+        "create or replace function public.payroll_bn_set_attendance_approved" not in new_sql()
+    ), "the guarded approve RPC must not be redefined"
 
 
 def test_imports_stamp_clock_timestamp() -> None:
-    s = sql()
-    assert s.count("clock_timestamp()") >= 2, "both imports must stamp imported_at after the lock"
+    new = new_sql()
+    assert new.count("clock_timestamp()") >= 2, (
+        "both imports must stamp imported_at (and the salted hash) after the lock"
+    )
 
 
 def test_cron_job_name_and_schedule() -> None:
-    s = sql()
+    s = old_sql()
     assert_contains(s, "'payroll-bn-gps-auto-sync'", "cron job name")
     assert_contains(s, "'10 22 * * *'", "cron schedule (05:10 ICT)")
     assert_contains(
@@ -345,6 +530,7 @@ def test_cron_job_name_and_schedule() -> None:
     assert_contains(s, "where jobname = 'payroll-bn-gps-auto-sync'", "unschedule by name")
     assert_contains(s, "perform cron.unschedule(existing_job_id);", "unschedule call")
     assert_contains(s, "extname = 'pg_cron'", "pg_cron guard")
+    assert "cron.schedule" not in new_sql(), "the new migration must not change the schedule"
 
 
 def test_client_wrapper_and_node_tests() -> None:
@@ -396,13 +582,14 @@ def test_client_wrapper_and_node_tests() -> None:
 
 def main() -> None:
     tests = [
-        test_machine_import_replaces_gps_rows,
+        test_machine_import_keeps_usable_gps_rows,
+        test_no_merge_state_remains,
         test_internal_function_is_private,
         test_public_gps_import_keeps_signature_and_delegates,
         test_auto_sync_skips_approved_and_locked,
         test_on_open_sync_skips_approved_and_locked,
         test_approval_rejects_newer_imports,
-        test_gps_times_are_truncated_to_seconds,
+        test_gps_builder_applies_gps_wins_rule,
         test_public_rpc_signatures_unchanged,
         test_imports_stamp_clock_timestamp,
         test_cron_job_name_and_schedule,

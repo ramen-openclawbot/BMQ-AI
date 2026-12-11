@@ -9,7 +9,7 @@
 -- TASK_SMOKE_GROUP) and asserts:
 --   * preview is read-only and its totals match;
 --   * import writes one gps import + rows with Vietnam-local first-in/last-out;
---   * an existing machine row is skipped and never overwritten;
+--   * a complete GPS day replaces an existing machine row (GPS wins);
 --   * a second identical pull inserts nothing;
 --   * an outside-period code is reported in skipped_codes and not inserted;
 --   * late_minutes uses the published shift start + grace, null without a shift;
@@ -179,7 +179,8 @@ begin
     ('TASK_GPS_OUTSIDE', 'in', v_d1, (v_d1 + time '08:00') at time zone 'Asia/Ho_Chi_Minh', 'accepted'),
     ('TASK_GPS_OUTSIDE', 'out', v_d1, (v_d1 + time '17:00') at time zone 'Asia/Ho_Chi_Minh', 'accepted');
 
-  -- A machine row already exists for E8: the GPS pull must never overwrite it.
+  -- A complete machine row with different punches exists for E8: complete GPS
+  -- wins and replaces it. An identical machine row would keep its reviews.
   insert into public.payroll_bn_attendance_imports(
     period_id, file_name, sha256, row_count, source
   ) values (
@@ -191,7 +192,7 @@ begin
     check_in, check_out, department, shift, late_minutes, early_minutes
   ) values (
     v_machine_import_id, v_period_id, 'TASK_GPS_E8', 'Task GPS E8', v_d1,
-    time '09:00', time '18:00', 'TASK_SMOKE_GROUP', null, null, null
+    time '08:30', time '17:30', 'TASK_SMOKE_GROUP', null, null, null
   );
 
   -- -----------------------------------------------------------------------
@@ -219,10 +220,10 @@ begin
   if (v_preview->'totals'->>'days_missing_out')::integer <> 1 then
     raise exception 'preview_missing_out_unexpected: %', v_preview->'totals';
   end if;
-  if (v_preview->'totals'->>'already_in_period')::integer <> 1 then
+  if (v_preview->'totals'->>'already_in_period')::integer <> 0 then
     raise exception 'preview_already_unexpected: %', v_preview->'totals';
   end if;
-  if (v_preview->'totals'->>'to_insert')::integer <> 5 then
+  if (v_preview->'totals'->>'to_insert')::integer <> 6 then
     raise exception 'preview_to_insert_unexpected: %', v_preview->'totals';
   end if;
   if not ((v_preview->'skipped_codes') ? 'TASK_GPS_OUTSIDE') then
@@ -230,17 +231,17 @@ begin
   end if;
 
   -- -----------------------------------------------------------------------
-  -- Import writes one gps import and only rows that were not already present.
+  -- Import writes one gps import and replaces the complete machine day.
   -- -----------------------------------------------------------------------
   v_import := public.import_payroll_bn_gps_attendance(v_period_id, v_from, v_to);
 
   if (v_import->>'already_imported')::boolean is not false then
     raise exception 'import_already_flag_unexpected: %', v_import;
   end if;
-  if (v_import->>'inserted_rows')::integer <> 5 then
+  if (v_import->>'inserted_rows')::integer <> 6 then
     raise exception 'import_inserted_unexpected: %', v_import;
   end if;
-  if (v_import->>'skipped_existing')::integer <> 1 then
+  if (v_import->>'skipped_existing')::integer <> 0 then
     raise exception 'import_skipped_unexpected: %', v_import;
   end if;
   if not ((v_import->'skipped_codes') ? 'TASK_GPS_OUTSIDE') then
@@ -297,10 +298,16 @@ begin
   where period_id = v_period_id
     and employee_code = 'TASK_GPS_E8'
     and work_date = v_d1;
-  if v_entry.import_id is distinct from v_machine_import_id
+  if v_entry.import_id = v_machine_import_id
      or v_entry.check_in is distinct from time '09:00'
-     or v_entry.check_out is distinct from time '18:00' then
-    raise exception 'machine_row_overwritten: %', v_entry;
+     or v_entry.check_out is distinct from time '18:00'
+     or not exists (
+       select 1
+       from public.payroll_bn_attendance_imports
+       where id = v_entry.import_id
+         and source = 'gps'
+     ) then
+    raise exception 'gps_row_not_used: %', v_entry;
   end if;
 
   if exists (
@@ -466,14 +473,22 @@ begin
     v_period_id,
     'TASK_MACHINE_2.xlsx',
     repeat('b', 64),
-    jsonb_build_array(jsonb_build_object(
-      'employee_code', 'TASK_GPS_E2',
-      'employee_name', 'Task GPS E2',
-      'work_date', v_d3,
-      'check_in', '08:00',
-      'check_out', '17:00',
-      'department', 'TASK_SMOKE_GROUP'
-    ))
+    jsonb_build_array(
+      jsonb_build_object(
+        'employee_code', 'TASK_GPS_E2',
+        'employee_name', 'Task GPS E2',
+        'work_date', v_d3,
+        'check_in', '08:00',
+        'check_out', '17:00',
+        'department', 'TASK_SMOKE_GROUP'
+      ),
+      jsonb_build_object(
+        'employee_code', 'TASK_GPS_E8',
+        'employee_name', 'Task GPS E8',
+        'work_date', v_d1,
+        'department', 'TASK_SMOKE_GROUP'
+      )
+    )
   );
 
   if not exists (
@@ -484,6 +499,23 @@ begin
       and work_date = v_d3
   ) then
     raise exception 'machine_import_still_broken';
+  end if;
+
+  -- A blank machine row must not overwrite the GPS row.
+  select * into v_entry
+  from public.payroll_bn_attendance_rows
+  where period_id = v_period_id
+    and employee_code = 'TASK_GPS_E8'
+    and work_date = v_d1;
+  if v_entry.check_in is distinct from time '09:00'
+     or v_entry.check_out is distinct from time '18:00'
+     or not exists (
+       select 1
+       from public.payroll_bn_attendance_imports
+       where id = v_entry.import_id
+         and source = 'gps'
+     ) then
+    raise exception 'machine_row_overwritten: %', v_entry;
   end if;
 
   perform set_config('request.jwt.claims', '{"role":"service_role"}', true);

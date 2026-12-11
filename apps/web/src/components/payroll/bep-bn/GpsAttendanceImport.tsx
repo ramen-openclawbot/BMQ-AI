@@ -99,7 +99,7 @@ export function GpsAttendanceImportCard({ data, canEdit, approved }: { data: Bep
           <MapPin className="h-4 w-4" /> Lấy chấm công GPS
         </CardTitle>
         <CardDescription>
-          Dùng thay file máy chấm công, hoặc bổ sung những ngày file máy không có. Ngày đã có dữ liệu trong kỳ được giữ nguyên. Chỉ lấy
+          GPS được ưu tiên: ngày GPS đủ giờ vào và ra sẽ thay dòng máy chấm công cùng ngày (dòng máy đủ hai giờ chỉ bị thay khi GPS cũng đủ hai giờ). File máy bổ sung những ngày không có GPS. Hệ thống tự lấy mỗi sáng 05:10 cho kỳ chưa duyệt; chỉ lấy
           những ngày đã kết thúc (đến hết hôm qua).
         </CardDescription>
       </CardHeader>
