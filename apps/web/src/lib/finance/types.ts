@@ -544,3 +544,126 @@ export interface FinanceDealerReceivables {
   cash_after_statement_count: number;
   dealers: FinanceDealerPicker[];
 }
+
+// ---------------------------------------------------------------------------
+// Cash forecast (RPC JSON mirrors the snake_case server shape)
+// ---------------------------------------------------------------------------
+
+export type FinanceCashItemDirection = "in" | "out";
+
+export type FinanceCashItemRepeat = "none" | "monthly";
+
+export type FinanceCashSalesSegment = "b2b" | "other";
+
+export type FinanceCashPayableStatus = "approved" | "pending";
+
+export interface FinanceCashSettings {
+  opening_cash: number | null;
+  opening_date: string | null;
+  min_cash: number;
+  b2b_delay_days: number;
+  other_delay_days: number;
+  payroll_monthly_override: number | null;
+  payroll_days: number[];
+  pending_max_age_days: number;
+}
+
+export interface FinanceCashItem {
+  id: string;
+  label: string;
+  direction: FinanceCashItemDirection;
+  amount: number;
+  due_date: string;
+  repeat: FinanceCashItemRepeat;
+  created_at: string;
+}
+
+export interface FinanceCashBankBalance {
+  amount: number;
+  date: string | null;
+}
+
+export interface FinanceCashSalesDay {
+  date: string;
+  segment: FinanceCashSalesSegment;
+  amount: number;
+}
+
+export interface FinanceCashPaymentWeek {
+  week_start: string;
+  amount: number;
+}
+
+export interface FinanceCashPayrollMonth {
+  month: string;
+  amount: number;
+}
+
+export interface FinanceCashPayable {
+  id: string;
+  request_number: string;
+  supplier_name: string | null;
+  status: FinanceCashPayableStatus;
+  remaining: number;
+  created_date: string;
+  due_date: string;
+}
+
+export interface FinanceCashForecastInputs {
+  today: string;
+  settings: FinanceCashSettings;
+  items: FinanceCashItem[];
+  bank_balance: FinanceCashBankBalance | null;
+  sales_daily: FinanceCashSalesDay[];
+  payments_weekly: FinanceCashPaymentWeek[];
+  payroll_monthly: FinanceCashPayrollMonth[];
+  payables: FinanceCashPayable[];
+  old_pending_total: number;
+  old_pending_count: number;
+}
+
+export interface FinanceCashForecastWeek {
+  start: string;
+  end: string;
+  opening: number | null;
+  inSales: number;
+  inB2b: number;
+  inOther: number;
+  outSuppliers: number;
+  outPayroll: number;
+  outOther: number;
+  net: number;
+  closing: number | null;
+  belowMin: boolean | null;
+}
+
+export interface FinanceCashForecastAssumptions {
+  weeklySalesB2b: number;
+  weeklySalesOther: number;
+  weeklySupplierRunRate: number;
+  payrollMonthly: number;
+}
+
+export interface FinanceCashForecastResult {
+  weeks: FinanceCashForecastWeek[];
+  lowest: { start: string; closing: number } | null;
+  firstShortWeek: string | null;
+  openingBalanceStale: boolean;
+  excludedPayables: {
+    count: number;
+    total: number;
+    rows: FinanceCashPayable[];
+    oldPendingCount: number;
+    oldPendingTotal: number;
+  };
+  assumptions: FinanceCashForecastAssumptions;
+}
+
+export interface SaveFinanceCashItemInput {
+  id?: string | null;
+  label: string;
+  direction: FinanceCashItemDirection;
+  amount: number;
+  due_date: string;
+  repeat: FinanceCashItemRepeat;
+}

@@ -7,6 +7,8 @@ import type {
   FinanceApRollforward,
   FinanceBankMatchKind,
   FinanceBankReconciliation,
+  FinanceCashForecastInputs,
+  FinanceCashSettings,
   FinanceCloseChecklist,
   FinanceDealerKeyPreview,
   FinanceDealerReceivables,
@@ -16,6 +18,7 @@ import type {
   FinanceManualAdjustmentKind,
   FinancePnlAccrual,
   FinanceVariance,
+  SaveFinanceCashItemInput,
 } from "@/lib/finance/types";
 import type { ParsedBankStatement } from "@/lib/finance/bank-statement";
 
@@ -554,6 +557,64 @@ export function useDealerAutoAssign() {
         p_from: input.from,
         p_to: input.to,
       });
+      if (error) throw error;
+      return data;
+    },
+    onSuccess: () => client.invalidateQueries({ queryKey: [FINANCE_QUERY_KEY] }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Cash forecast
+// ---------------------------------------------------------------------------
+
+export function useCashForecastInputs() {
+  return useQuery({
+    queryKey: [FINANCE_QUERY_KEY, "cash-forecast-inputs"],
+    queryFn: async (): Promise<FinanceCashForecastInputs> => {
+      const { data, error } = await rpc("finance_cash_forecast_inputs");
+      if (error) throw error;
+      return data as FinanceCashForecastInputs;
+    },
+  });
+}
+
+export function useSaveCashSettings() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: FinanceCashSettings) => {
+      const { data, error } = await rpc("finance_cash_save_settings", { p: input });
+      if (error) throw error;
+      return data;
+    },
+    onSuccess: () => client.invalidateQueries({ queryKey: [FINANCE_QUERY_KEY] }),
+  });
+}
+
+export function useSaveCashItem() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: SaveFinanceCashItemInput) => {
+      const { data, error } = await rpc("finance_cash_save_item", {
+        p_id: input.id ?? null,
+        p_label: input.label,
+        p_direction: input.direction,
+        p_amount: input.amount,
+        p_due_date: input.due_date,
+        p_repeat: input.repeat,
+      });
+      if (error) throw error;
+      return data;
+    },
+    onSuccess: () => client.invalidateQueries({ queryKey: [FINANCE_QUERY_KEY] }),
+  });
+}
+
+export function useDeleteCashItem() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { data, error } = await rpc("finance_cash_delete_item", { p_id: id });
       if (error) throw error;
       return data;
     },

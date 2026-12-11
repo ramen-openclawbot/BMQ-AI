@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, FileSpreadsheet, RotateCw, Upload, XCircle
 import { useSearchParams } from "react-router-dom";
 
 import { DealerView } from "@/components/finance/DealerView";
+import { ForecastView } from "@/components/finance/ForecastView";
 import { useBankLineCandidates, useBankReconciliation, useImportBankStatement, useSetBankMatch } from "@/hooks/useFinance";
 import { parseBankStatementRows, type ParsedBankStatement } from "@/lib/finance/bank-statement";
 import { monthEnd, monthStart, toMonthKey } from "@/lib/finance/format";
@@ -76,10 +77,11 @@ function errorText(error: unknown): string {
 
 export function BankView({ month, usd, onMonth }: Props) {
   const [params, setParams] = useSearchParams();
-  const side = params.get("side") === "dealers" ? "dealers" : "statement";
-  const show = (next: "statement" | "dealers") => {
+  const asked = params.get("side");
+  const side = asked === "dealers" || asked === "forecast" ? asked : "statement";
+  const show = (next: "statement" | "dealers" | "forecast") => {
     const query = new URLSearchParams(params);
-    if (next === "dealers") query.set("side", next);
+    if (next !== "statement") query.set("side", next);
     else query.delete("side");
     setParams(query, { replace: true });
   };
@@ -138,14 +140,15 @@ export function BankView({ month, usd, onMonth }: Props) {
     <div className="fin-bank-sides" role="group" aria-label="Bank sections">
       <button type="button" className="fin-press" aria-pressed={side === "statement"} onClick={() => show("statement")}>Statement</button>
       <button type="button" className="fin-press" aria-pressed={side === "dealers"} onClick={() => show("dealers")}>Dealers</button>
+      <button type="button" className="fin-press" aria-pressed={side === "forecast"} onClick={() => show("forecast")}>Forecast</button>
     </div>
   );
 
-  if (side === "dealers") {
+  if (side !== "statement") {
     return (
       <div className="fin-bank">
         {switcher}
-        <DealerView month={month} usd={usd} />
+        {side === "dealers" ? <DealerView month={month} usd={usd} /> : <ForecastView usd={usd} />}
       </div>
     );
   }

@@ -1000,3 +1000,63 @@ html.bmq-d3 .fin-panel-h h2 { font-weight: 400; }
   .fin-dealer-chips { padding-left: 0; }
   .fin-dealer-forms { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ---------------------------------------------------------- cash forecast */
+.fin-bank > .fin-bank-sides button { min-width: 108px; }
+.fin-fc-cash { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.fin-fc-cash > div { display: grid; gap: 2px; min-width: 0; }
+.fin-fc-cash span, .fin-fc-cash small { font-size: 12px; color: var(--d3-dim, #6b6b69); }
+.fin-fc-cash b { font-size: 26px; font-weight: 600; white-space: normal; }
+.fin-fc-cashform { padding-top: 0; border-top: 0; }
+.fin-fc-suggest { margin-top: 10px; padding: 8px 14px; border: 1px dashed var(--d3-line-2, #d6d6d3); border-radius: 999px; background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+.fin-fc-range { align-self: center; }
+.fin-panel-h > .fin-fc-range { flex: none; }
+.fin-fc-range button { min-width: 84px; min-height: 34px; padding: 0 12px; font-size: 13px; }
+.fin-fc-week {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr) 96px 18px;
+  grid-template-areas: "dates track value chev" "dates sub value chev";
+  gap: 4px 14px;
+  align-items: center;
+  width: 100%;
+  padding: 11px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.fin-fc-dates { grid-area: dates; font-size: 13.5px; }
+.fin-fc-week b { grid-area: value; justify-self: end; font-size: 15px; font-weight: 600; }
+.fin-fc-week b.is-bad { color: var(--fin-bad); }
+.fin-fc-week > svg { grid-area: chev; width: 18px; height: 18px; color: var(--d3-dim, #6b6b69); transition: transform 160ms var(--fin-ease); }
+.fin-fc-week > svg.is-open { transform: rotate(180deg); }
+.fin-fc-week small { grid-area: sub; font-size: 12px; color: var(--d3-dim, #6b6b69); }
+.fin-fc-track { grid-area: track; height: 8px; border-radius: 4px; background: var(--d3-panel, #ececea); overflow: hidden; }
+.fin-fc-track i { display: block; height: 100%; border-radius: 4px; background: var(--fin-hue); transform-origin: 0 50%; transition: transform 320ms var(--fin-ease); }
+.fin-fc-track i.is-bad { background: var(--fin-bad); }
+.fin-fc-detail { display: grid; gap: 6px; margin: 0 0 12px; padding: 12px 14px; border-radius: 12px; background: var(--d3-white, #fdfdfc); font-size: 13px; animation: fin-arrive 180ms var(--fin-ease) both; }
+.fin-fc-detail > div { display: flex; justify-content: space-between; gap: 12px; }
+.fin-fc-detail dt { min-width: 0; color: var(--d3-ink-2, #4a4a4a); }
+.fin-fc-detail dd { margin: 0; text-align: right; }
+.fin-fc-detail .is-total { padding-top: 6px; border-top: 1px solid var(--d3-line, #e2e2df); font-weight: 600; }
+.fin-fc-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.fin-fc-form > button, .fin-fc-form > p { grid-column: 1 / -1; justify-self: start; }
+.fin-fc-none { margin: 0; font-size: 13.5px; }
+.fin-bank .fin-bank-open svg { width: 15px; height: 15px; margin-right: 4px; }
+.fin-fc-settings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: end; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--d3-line, #e2e2df); }
+.fin-fc-settings > button { justify-self: start; }
+.fin-notice a { text-decoration: underline; color: inherit; }
+
+@media (max-width: 760px) {
+  .fin-bank > .fin-bank-sides button { min-width: 0; padding: 0 8px; }
+  .fin-fc-cash b { font-size: 22px; }
+  .fin-fc-range { align-self: flex-start; }
+  .fin-fc-week {
+    grid-template-columns: minmax(0, 1fr) auto 18px;
+    grid-template-areas: "dates value chev" "track track track" "sub sub sub";
+  }
+  .fin-fc-form, .fin-fc-settings { grid-template-columns: minmax(0, 1fr); }
+  .fin-fc-settings > button, .fin-fc-form > button { width: 100%; }
+}
