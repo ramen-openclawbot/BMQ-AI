@@ -64,6 +64,7 @@ export async function buildPayrollPdf(rows: (string | number)[][]): Promise<Blob
   });
 
   const noteIndex = header.indexOf("Ghi chú");
+  const baseIndex = header.indexOf("Lương cơ bản");
   const changeIndex = header.findIndex((cell) => typeof cell === "string" && cell.startsWith("± %"));
   const summaryFlags: boolean[] = bodyRows.map((row) => isSummaryRow(row));
   const body = bodyRows.map((row) => row.map((cell) => formatPdfCell(cell)));
@@ -73,12 +74,14 @@ export async function buildPayrollPdf(rows: (string | number)[][]): Promise<Blob
     head: [header.map((cell) => formatPdfCell(cell))],
     body,
     theme: "grid",
-    styles: { font: fontName, fontSize: 6.5, cellPadding: 1.2, overflow: "linebreak" },
-    headStyles: { font: fontName, fontStyle: "bold", fillColor: [230, 230, 230], textColor: 20 },
+    styles: { font: fontName, fontSize: 6.3, cellPadding: 1, overflow: "linebreak" },
+    headStyles: { font: fontName, fontStyle: "bold", fontSize: 6, fillColor: [230, 230, 230], textColor: 20 },
     columnStyles: {
-      0: { cellWidth: 16 },
-      1: { cellWidth: 30 },
-      ...(noteIndex >= 0 ? { [noteIndex]: { cellWidth: 40 } } : {}),
+      0: { cellWidth: 13 },
+      1: { cellWidth: 28 },
+      2: { cellWidth: 17 },
+      ...(baseIndex >= 0 ? { [baseIndex]: { cellWidth: 17 } } : {}),
+      ...(noteIndex >= 0 ? { [noteIndex]: { cellWidth: 34 } } : {}),
       ...(changeIndex >= 0 ? { [changeIndex]: { halign: "right" as const, cellWidth: 15 } } : {}),
     },
     margin: { left: 8, right: 8 },

@@ -76,7 +76,11 @@ export function PayrollDraftSection({ data, source, canEdit, issueReviews, previ
   );
 
   const exportRows = () =>
-    withChangeColumn(buildPayrollExportRows(data.period, result, notes), comparison, source.previousPeriodCode);
+    withChangeColumn(
+      buildPayrollExportRows(data.period, result, notes, data.employees),
+      comparison,
+      source.previousPeriodCode,
+    );
 
   const download = (blob: Blob, fileName: string) => {
     const url = URL.createObjectURL(blob);

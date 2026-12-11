@@ -22,6 +22,8 @@ const ADJUSTMENT_LABELS: Record<AdjustmentField, string> = {
   net_pay: "Thực nhận",
 };
 
+const NET_INDEX = PAYROLL_EXPORT_HEADER.indexOf("Thực nhận");
+
 function notesFor(fixture: PayrollBnFixture): Map<string, string[]> {
   const notes = new Map<string, string[]>();
   for (const item of fixture.adjustments) {
@@ -59,7 +61,7 @@ test("T09 payslips sum to the engine net total and match the export rows", () =>
   for (const payslip of payslips) {
     const row = rows.find((item) => item[0] === payslip.employee_code);
     assert.ok(row, `missing export row for ${payslip.employee_code}`);
-    assert.equal(payslip.net_pay, row![15], `net pay mismatch for ${payslip.employee_code}`);
+    assert.equal(payslip.net_pay, row![NET_INDEX], `net pay mismatch for ${payslip.employee_code}`);
     assert.equal(payslip.employee_name, row![1]);
   }
 });
@@ -73,7 +75,7 @@ test("T08 payslips sum to the engine net total and match the export rows", () =>
   for (const payslip of payslips) {
     const row = rows.find((item) => item[0] === payslip.employee_code);
     assert.ok(row, `missing export row for ${payslip.employee_code}`);
-    assert.equal(payslip.net_pay, row![15], `net pay mismatch for ${payslip.employee_code}`);
+    assert.equal(payslip.net_pay, row![NET_INDEX], `net pay mismatch for ${payslip.employee_code}`);
   }
 });
 
@@ -125,7 +127,7 @@ test("lines carry the exact portal labels and units", () => {
     expected,
   );
   // The header index matches what the tests above rely on.
-  assert.equal(PAYROLL_EXPORT_HEADER[15], "Thực nhận");
+  assert.equal(PAYROLL_EXPORT_HEADER[NET_INDEX], "Thực nhận");
 });
 
 test("toPublishPayload round-trips the payslips", () => {

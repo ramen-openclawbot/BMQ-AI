@@ -255,7 +255,7 @@ test("the Giao hàng export subtotal uses the same columns as its employee rows"
   );
   const group = rows.find((row) => row[1] === "Nhóm Giao hàng");
   assert.ok(group);
-  for (const column of [4, 6, 9, 11, 12, 13, 14]) {
+  for (const column of [5, 7, 10, 12, 13, 14, 15]) {
     assert.equal(
       group![column],
       employees.reduce((total, row) => total + Number(row[column] ?? 0), 0),
@@ -264,7 +264,7 @@ test("the Giao hàng export subtotal uses the same columns as its employee rows"
   }
   const total = rows.at(-1)!;
   assert.equal(total[1], "Tổng cộng");
-  assert.equal(total[15], 3_733_000 + 3_667_000 + 13_823_000 + 13_400_000);
+  assert.equal(total[16], 3_733_000 + 3_667_000 + 13_823_000 + 13_400_000);
 });
 
 

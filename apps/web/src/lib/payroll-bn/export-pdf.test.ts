@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { computePayroll } from "./engine.ts";
-import { buildPayrollExportRows } from "./export.ts";
+import { buildPayrollExportRows, PAYROLL_EXPORT_HEADER } from "./export.ts";
 import { buildPayrollNotes } from "./notes.ts";
 import { buildPayrollPdf, formatPdfCell } from "./export-pdf.ts";
 import { T09_FIXTURE } from "./payroll-bn-t09.fixture.ts";
@@ -89,7 +89,7 @@ test("buildPayrollPdf handles a long missing check-out note", async () => {
   const longNote =
     "Ngày công không được tính do không chấm công giờ ra: 03/09, 04/09, 05/09, 06/09, 07/09, 30/09, 01/10. " +
     "Vui lòng liên hệ cấp quản lý để giải trình. Nếu được duyệt, ngày lương sẽ được chuyển bù vào tháng sau.";
-  assert.ok(String(employee[16]).endsWith(longNote));
+  assert.ok(String(employee[PAYROLL_EXPORT_HEADER.indexOf("Ghi chú")]).endsWith(longNote));
 
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async () => {

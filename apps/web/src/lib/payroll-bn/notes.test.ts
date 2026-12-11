@@ -12,7 +12,7 @@ import test from "node:test";
 
 import { computePayroll } from "./engine.ts";
 import { buildPayrollNotes } from "./notes.ts";
-import { buildPayrollExportRows } from "./export.ts";
+import { buildPayrollExportRows, PAYROLL_EXPORT_HEADER } from "./export.ts";
 import { buildPayslips } from "./payslip.ts";
 import { rationalToNumber } from "./money.ts";
 import { resolveRulesConfig } from "./rules-config.ts";
@@ -162,7 +162,10 @@ test("internal T09 reconciliation reference is hidden without changing audit or 
   assert.equal(notes.has("00024"), false);
   const withoutNotes = buildPayrollExportRows(REAL_PERIOD, result, new Map());
   const withNotes = buildPayrollExportRows(REAL_PERIOD, result, notes);
-  assert.deepEqual(withNotes.map((row) => row.slice(0, 14)), withoutNotes.map((row) => row.slice(0, 14)));
+  assert.deepEqual(
+    withNotes.map((row) => row.slice(0, PAYROLL_EXPORT_HEADER.indexOf("Ghi chú"))),
+    withoutNotes.map((row) => row.slice(0, PAYROLL_EXPORT_HEADER.indexOf("Ghi chú"))),
+  );
   assert.equal(JSON.stringify(withNotes).includes("DIEU CHINH"), false);
   const payslips = buildPayslips(REAL_PERIOD, T09_REAL_EMPLOYEES, result, notes);
   assert.equal(JSON.stringify(payslips).includes("DIEU CHINH"), false);
@@ -275,15 +278,15 @@ test("real attendance: excluding a missing check-out day lowers công and pay an
 
   const afterNotes = buildPayrollNotes(after.employees, [], LABELS, reviews);
   const afterRow = buildPayrollExportRows(REAL_PERIOD, after, afterNotes).find((row) => row[0] === "00025")!;
-  assert.match(String(afterRow[16]), /Ngày công không được tính do không chấm công giờ ra: 14\/09\./);
-  assert.match(String(afterRow[16]), /Vui lòng liên hệ cấp quản lý để giải trình\./);
+  assert.match(String(afterRow[PAYROLL_EXPORT_HEADER.indexOf("Ghi chú")]), /Ngày công không được tính do không chấm công giờ ra: 14\/09\./);
+  assert.match(String(afterRow[PAYROLL_EXPORT_HEADER.indexOf("Ghi chú")]), /Vui lòng liên hệ cấp quản lý để giải trình\./);
 
   const beforeRow = buildPayrollExportRows(
     REAL_PERIOD,
     before,
     buildPayrollNotes(before.employees, [], LABELS),
   ).find((row) => row[0] === "00025")!;
-  assert.equal(String(beforeRow[16]).includes("không chấm công giờ ra"), false);
+  assert.equal(String(beforeRow[PAYROLL_EXPORT_HEADER.indexOf("Ghi chú")]).includes("không chấm công giờ ra"), false);
 });
 
 test("accepted and excluded missing check-out days: only the excluded day is noted", () => {

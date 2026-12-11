@@ -6,7 +6,7 @@ import * as XLSX from "xlsx";
 
 import { addRational, mulRational, rational, roundHalfUpToStep, type Rational } from "./money.ts";
 import type { PayrollComparison } from "./compare.ts";
-import type { PayrollGroup, PayrollLine, PayrollPeriod, PayrollResult } from "./types.ts";
+import type { PayrollEmployee, PayrollGroup, PayrollLine, PayrollPeriod, PayrollResult } from "./types.ts";
 
 const GROUP_ORDER: PayrollGroup[] = ["Văn phòng", "Bếp bánh", "Bếp Tân Tạo", "Bán hàng", "Kho BN", "Giao hàng"];
 
@@ -14,6 +14,7 @@ export const PAYROLL_EXPORT_HEADER = [
   "Mã NV",
   "Họ tên",
   "Loại",
+  "Lương cơ bản",
   "NC chuẩn",
   "NC thực tế",
   "Ngày lễ",
@@ -35,7 +36,14 @@ function cents(value: Rational): number {
   return Number(roundHalfUpToStep(mulRational(value, rational(100)), 1n)) / 100;
 }
 
-function lineRow(line: PayrollLine, code: string, name: string, type: string, note: string): (string | number)[] {
+function lineRow(
+  line: PayrollLine,
+  code: string,
+  name: string,
+  type: string,
+  baseValue: number | "",
+  note: string,
+): (string | number)[] {
   const isEmployee = line.kind === "employee";
   const partTime = isEmployee && line.employmentType === "part_time";
   // A delivery employee row and the "Nhóm Giao hàng" subtotal must use the
@@ -51,6 +59,7 @@ function lineRow(line: PayrollLine, code: string, name: string, type: string, no
       code,
       name,
       isEmployee ? "Giao hàng" : "",
+      baseValue,
       "",
       cents(line.deliveryUnits),
       0,
@@ -71,6 +80,7 @@ function lineRow(line: PayrollLine, code: string, name: string, type: string, no
     code,
     name,
     type,
+    baseValue,
     isEmployee && !partTime ? cents(line.standardDays) : "",
     cents(line.actualWorkDays),
     cents(line.holidayPayDays),
@@ -96,8 +106,25 @@ export function buildPayrollExportRows(
   period: PayrollPeriod,
   result: PayrollResult,
   notes: ReadonlyMap<string, string[]>,
+  employees?: readonly PayrollEmployee[],
 ): (string | number)[][] {
   const status = period.status === "locked" ? "Đã chốt" : "Nháp, chưa chốt";
+  const employeeByCode = employees
+    ? new Map(employees.map((employee) => [employee.code, employee]))
+    : null;
+  const basePay = (line: PayrollLine): number | "" => {
+    if (!employeeByCode || line.kind !== "employee") return "";
+    const employee = employeeByCode.get(line.employeeCode);
+    if (!employee) return "";
+    // Mirrors the engine's delivery rule: the group wins over a part-time type.
+    const delivery = line.employmentType === "delivery" || line.group === "Giao hàng";
+    const value = delivery
+      ? employee.monthlySalary
+      : line.employmentType === "part_time"
+        ? employee.hourlyRate
+        : employee.monthlySalary;
+    return typeof value === "number" ? value : "";
+  };
   const rows: (string | number)[][] = [
     [`Bảng lương ${period.name} (${period.code})`],
     [`Kỳ ${period.dateFrom} → ${period.dateTo} · Trạng thái: ${status}`],
@@ -114,9 +141,9 @@ export function buildPayrollExportRows(
     ]);
   }
   for (const group of GROUP_ORDER) {
-    const employees = result.employees.filter((line) => line.group === group);
-    if (employees.length === 0) continue;
-    for (const line of employees) {
+    const groupLines = result.employees.filter((line) => line.group === group);
+    if (groupLines.length === 0) continue;
+    for (const line of groupLines) {
       const note = notes.get(line.employeeCode)?.join("; ") ?? (line.flags.includes("terminated") ? "Nghỉ việc trong kỳ" : "");
       rows.push(lineRow(
         line,
@@ -127,13 +154,14 @@ export function buildPayrollExportRows(
           : line.employmentType === "delivery" || line.group === "Giao hàng"
             ? "Giao hàng"
             : "Chính thức",
+        basePay(line),
         note,
       ));
     }
     const summary = result.groups.find((line) => line.group === group);
-    if (summary) rows.push(lineRow(summary, "", `Nhóm ${group}`, "", ""));
+    if (summary) rows.push(lineRow(summary, "", `Nhóm ${group}`, "", "", ""));
   }
-  rows.push(lineRow(result.total, "", "Tổng cộng", "", ""));
+  rows.push(lineRow(result.total, "", "Tổng cộng", "", "", ""));
   return rows;
 }
 
