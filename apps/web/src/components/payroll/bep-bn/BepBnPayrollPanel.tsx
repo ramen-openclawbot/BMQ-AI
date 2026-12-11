@@ -299,7 +299,7 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
                         <p className="font-medium">Xuất bảng lương</p>
                         <p className="text-sm text-muted-foreground">Chọn nhóm nhân viên và Excel hoặc PDF.</p>
                       </div>
-                      <Button className="gap-2 self-start sm:self-auto" onClick={() => setExportOpen(true)} disabled={!(approved || locked)}>
+                      <Button className="h-11 w-full gap-2 sm:w-48" onClick={() => setExportOpen(true)} disabled={!(approved || locked)}>
                         <Download className="h-4 w-4" />
                         Xuất bảng lương
                       </Button>
@@ -313,12 +313,12 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
                           </p>
                         </div>
                         {!locked ? (
-                          <Button variant="outline" className="gap-2 self-start sm:self-auto" onClick={() => setConfirmLock(true)} disabled={!approved}>
+                          <Button variant="outline" className="h-11 w-full gap-2 sm:w-48" onClick={() => setConfirmLock(true)} disabled={!approved}>
                             <Lock className="h-4 w-4" />
                             Chốt kỳ
                           </Button>
                         ) : (
-                          <Check className="h-5 w-5 text-emerald-600" />
+                          <span className="flex h-11 w-full items-center justify-center gap-2 rounded-md border border-emerald-600/30 bg-emerald-50 text-sm font-medium text-emerald-700 sm:w-48"><Check className="h-4 w-4" />Đã chốt</span>
                         )}
                       </div>
                     ) : null}
@@ -334,7 +334,7 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
                               : "Chưa phát hành phiếu lương."}
                           </p>
                         </div>
-                        <Button variant="outline" className="gap-2 self-start sm:self-auto" onClick={() => void publish()} disabled={!locked || publishing}>
+                        <Button variant="outline" className="h-11 w-full gap-2 sm:w-48" onClick={() => void publish()} disabled={!locked || publishing}>
                           {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                           {source.publishedCount > 0 ? "Phát hành lại" : "Phát hành"}
                         </Button>
@@ -506,7 +506,9 @@ function StepNav({ active, done, pending, onSelect }: { active: Step; done: Reco
             onClick={() => onSelect(step)}
             aria-current={isActive ? "step" : undefined}
             className={cn(
-              "flex min-h-[64px] flex-col items-center justify-center gap-1 rounded-xl border px-1 py-2 text-center text-[11px] leading-tight transition-colors sm:flex-row sm:gap-2 sm:text-sm",
+              // Fixed height, icon pinned to the top and a 2-line label slot so
+              // every step lines up whether its label wraps or not.
+              "flex h-[78px] flex-col items-center justify-start gap-1.5 rounded-xl border px-1 pt-3 text-center text-[11px] leading-tight transition-colors sm:h-14 sm:flex-row sm:justify-center sm:gap-2 sm:pt-0 sm:text-sm",
               isActive ? "border-foreground bg-foreground text-background" : "bg-card hover:bg-muted/60",
             )}
           >
@@ -518,9 +520,11 @@ function StepNav({ active, done, pending, onSelect }: { active: Step; done: Reco
             >
               {isDone && !isActive ? <Check className="h-3.5 w-3.5" /> : step}
             </span>
-            <span className="font-medium">
+            <span className="flex min-h-[2.5em] items-start font-medium sm:min-h-0 sm:items-center">
+              <span>
               {label}
               {step === 2 && pending > 0 ? <span className={cn("ml-1 tabular-nums", isActive ? "" : "text-amber-700")}>({pending})</span> : null}
+              </span>
             </span>
           </button>
         );
