@@ -30,6 +30,8 @@ import { PayrollDraftSection, PayrollExportDialog } from "./PayrollDraftSection"
 import { CatalogSection } from "./CatalogSection";
 import { TodayOverview, type TodayTarget } from "./TodayOverview";
 import type { BepBnPeriodData, BepBnPeriodSummary, UseBepBnData } from "./types";
+import { computePayroll } from "@/lib/payroll-bn/engine.ts";
+import { formatVnd } from "./format";
 import { LoadingState } from "@/components/ui/loading";
 
 interface BepBnPayrollPanelProps {
@@ -40,26 +42,19 @@ interface BepBnPayrollPanelProps {
 
 type PanelTab = "today" | "period" | "settings";
 type Step = 1 | 2 | 3 | 4;
-type SettingsSection = "employees" | "delivery" | "shifts" | "gps";
+type SettingsSection = "delivery" | "shifts" | "gps";
 
 export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPanelProps) {
   const { toast } = useToast();
   const [periodId, setPeriodId] = useState<string | null>(null);
   const [tab, setTab] = useState<PanelTab>("today");
-  const [openSections, setOpenSections] = useState<Set<SettingsSection>>(() => new Set<SettingsSection>(["employees"]));
-  const toggleSection = (key: SettingsSection) =>
-    setOpenSections((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  const goSettings = (key: SettingsSection) => {
-    setOpenSections((current) => new Set(current).add(key));
-    setTab("settings");
-    window.requestAnimationFrame(() => document.getElementById(`payroll-section-${key}`)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  const [operation, setOperation] = useState<SettingsSection | null>(null);
+  const [focus, setFocus] = useState("");
+  const goFromToday = (target: TodayTarget, filter = "") => {
+    setFocus(filter);
+    setOperation(target);
+    requestAnimationFrame(() => document.getElementById("operations")?.scrollIntoView({block:"start"}));
   };
-  const goFromToday = (target: TodayTarget) => goSettings(target);
   const [confirmLock, setConfirmLock] = useState(false);
   const [boardOpen, setBoardOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -87,14 +82,26 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
     () => (source.data ? detectAnomalies({ period: source.data.period, employees: source.data.employees, rows: source.data.rows }) : []),
     [source.data],
   );
-  const pending = useMemo(() => summarizeIssues(anomalies, source.issueReviews).pending, [anomalies, source.issueReviews]);
+  const fallbackPending = useMemo(() => summarizeIssues(anomalies, source.issueReviews).pending, [anomalies, source.issueReviews]);
+  const pending = source.issueReviewsPendingCount ?? fallbackPending;
+  const paused = source.periodsPaused || source.dataPaused || source.issueReviewsPaused;
+  const loadError = source.periodsError || source.dataError || source.issueReviewsError || source.issueReviewsRetryError ||
+    (paused ? "Đang ngoại tuyến. Kiểm tra kết nối rồi thử lại." : null);
+  const waiting = source.periodsLoading || source.dataLoading || source.issueReviewsLoading || source.issueReviewsRetrying ||
+    (!periodId && source.periods.length > 0);
+  const retry = async () => {
+    try { await source.retryIssueReviews?.(); }
+    catch (error) { toast({title:"Không tải lại được", description: error instanceof Error ? error.message : "Thử lại sau.",variant:"destructive"}); }
+  };
   const hasAttendance = Boolean(source.data?.rows.some((row) => row.checkIn || row.checkOut));
   const locked = selected?.status === "locked";
+  // Approved or locked: issue decisions are frozen, so open issues are no longer a warning.
+  const closed = approved || locked;
   const done: Record<Step, boolean> = { 1: hasAttendance, 2: hasAttendance && pending === 0, 3: approved || locked, 4: locked };
   const suggestedStep: Step = !hasAttendance ? 1 : pending > 0 ? 2 : !(approved || locked) ? 3 : 4;
   // Open on the first unfinished step whenever the period changes.
   const [stepPeriod, setStepPeriod] = useState<string | null>(null);
-  if (source.data && stepPeriod !== source.data.id) {
+  if (!waiting && !loadError && source.data && stepPeriod !== source.data.id) {
     setStepPeriod(source.data.id);
     setStep(suggestedStep);
   }
@@ -107,8 +114,17 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
     return { ...payrollData, period: { ...payrollData.period, standardDaysByGroup: activeDraft } };
   }, [payrollData, activeDraft, approved]);
 
+  const totals = useMemo(() => {
+    if (!payrollData || activeStep !== 4 || tab !== "period" || waiting || loadError) return null;
+    return computePayroll(payrollData).total;
+  }, [payrollData, activeStep, tab, waiting, loadError]);
+  const wholePeriod = totals && <div className="rounded-xl bg-muted p-4">
+    <p className="text-sm font-medium">Cả kỳ {selected?.code} · {totals.employeeCount} nhân viên</p>
+    <p className="text-2xl font-bold tabular-nums">{formatVnd(totals.netPayRounded)}</p>
+    <p className="text-xs text-muted-foreground">Tổng thực nhận cả kỳ, tất cả nhóm</p>
+  </div>;
   const lock = async () => {
-    if (!periodId) return;
+    if (!periodId || !totals || !canLock || !approved || locking || locked) return;
     setLocking(true);
     try {
       await source.lockPeriod(periodId);
@@ -176,13 +192,20 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
   const status = !selected ? null : selected.status === "locked" ? "Đã chốt" : approved ? "Đã duyệt chấm công" : "Chưa duyệt chấm công";
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4 [overflow-wrap:anywhere] [&_button]:whitespace-normal [&_input]:min-w-0">
+      <Tabs value={tab} onValueChange={(value) => setTab(value as PanelTab)} className="space-y-4">
+        <TabsList className="grid h-auto w-full grid-cols-3 gap-1 p-1 sm:max-w-lg">
+          <TabsTrigger value="today" className="h-11 px-1 text-xs sm:text-sm">Hôm nay</TabsTrigger>
+          <TabsTrigger value="period" className="h-11 px-1 text-xs sm:text-sm">Kỳ lương</TabsTrigger>
+          <TabsTrigger value="settings" className="h-11 px-1 text-xs sm:text-sm">Nhân viên</TabsTrigger>
+        </TabsList>
       {source.periods.length > 0 && tab !== "today" ? (
         <Card>
-          <CardContent className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <CardContent className="p-2">
+            <div className="flex items-center gap-2">
+              <span className="hidden text-xs font-medium text-muted-foreground sm:inline">Kỳ đang xem</span>
               <Select value={periodId ?? ""} onValueChange={(value) => setPeriodId(value)}>
-                <SelectTrigger className="w-full sm:w-72" aria-label="Chọn tháng">
+                <SelectTrigger className="min-w-0 flex-1 sm:max-w-64" aria-label="Chọn tháng">
                   <SelectValue placeholder="Chọn tháng" />
                 </SelectTrigger>
                 <SelectContent>
@@ -193,9 +216,9 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
                   ))}
                 </SelectContent>
               </Select>
-              {status ? (
+              {status && !loadError && !waiting ? (
                 <Badge variant={status === "Chưa duyệt chấm công" ? "outline" : "secondary"} className="w-fit">
-                  {status}
+                  {status === "Chưa duyệt chấm công" ? "Chưa duyệt" : status}
                 </Badge>
               ) : null}
             </div>
@@ -203,51 +226,84 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
         </Card>
       ) : null}
 
-      {source.periodsError ? <ErrorCard message={source.periodsError} /> : null}
-      {source.dataError ? <ErrorCard message={source.dataError} /> : null}
-
-      <Tabs value={tab} onValueChange={(value) => setTab(value as PanelTab)} className="space-y-4">
-        <TabsList className="grid h-auto w-full grid-cols-3 gap-1 p-1">
-          <TabsTrigger value="today" className="px-1 py-2 text-xs sm:text-sm">Hôm nay</TabsTrigger>
-          <TabsTrigger value="period" className="px-1 py-2 text-xs sm:text-sm">Chấm công & lương</TabsTrigger>
-          <TabsTrigger value="settings" className="px-1 py-2 text-xs sm:text-sm">Nhân viên</TabsTrigger>
-        </TabsList>
-
+      {loadError ? <Card className="border-destructive/40">
+        <CardContent role="alert" className="space-y-2 py-4 text-sm">
+          <p className="font-semibold">Chưa tải được dữ liệu kỳ lương</p>
+          <p>{loadError}</p>
+          {source.retryIssueReviews && <Button variant="outline" disabled={source.issueReviewsRetrying} onClick={() => void retry()}>Thử lại</Button>}
+        </CardContent>
+      </Card> : waiting && tab !== "today" ? <LoadingCard/> : null}
+      {tab !== "today" && !loadError && !waiting && selected && current && current.period?.id !== selected.id && <p className="rounded-lg bg-warning/40 px-3 py-1 text-xs text-foreground">
+        Đang xem {selected.code}, không phải tháng hiện tại {currentMonthLabel}.
+        {current.period && <Button variant="link" className="px-1" onClick={() => setPeriodId(current.period!.id)}>Về tháng hiện tại</Button>}
+      </p>}
         <TabsContent value="today" className="space-y-4">
           {tab === "today" ? <TodayOverview employees={source.data?.employees ?? []} canEdit={canEdit} onGo={goFromToday} /> : null}
+          <section id="operations" className="scroll-mt-4 space-y-3">
+            <h2 className="text-base font-semibold">Vận hành</h2>
+            <div className="flex flex-wrap gap-2">
+              {(["delivery","shifts","gps"] as const).map(key => (canEdit || key === "delivery") &&
+                <Button key={key} className="h-11" aria-pressed={operation===key} variant={operation===key?"default":"outline"}
+                  onClick={() => {setFocus(""); setOperation(operation===key && !focus ? null : key);}}>
+                  {{delivery:"Giao hàng",shifts:"Xếp ca",gps:"GPS & máy"}[key]}
+                </Button>)}
+            </div>
+            {focus && <Button variant="link" className="px-0" onClick={()=>setFocus("")}>Bỏ lọc · Xem tất cả</Button>}
+            {operation && <p className="text-xs text-muted-foreground">Danh sách nhân viên: {selected?.name ?? "chưa chọn kỳ"}</p>}
+            {operation === "delivery" && <DeliveryAdmin key={focus} onlyUnassigned={focus==="unassigned"} employees={source.data?.employees ?? []} canEdit={canEdit && !loadError && !waiting}/>}
+            {operation === "shifts" && canEdit && <ShiftBoard/>}
+            {operation === "gps" && canEdit && <GpsAttendanceAdmin key={focus} focus={focus} employees={source.data?.employees ?? []}/>}
+          </section>
         </TabsContent>
 
         <TabsContent value="period" className="space-y-4">
-          {periodId && source.dataLoading ? <LoadingCard /> : null}
+          {!loadError && !waiting && <>
           {!source.data && !source.dataLoading ? (
-            <EmptyCard text="Chưa có kỳ lương. Mở kỳ tháng này ở tab Nhân viên." />
+            <EmptyCard text={periodId ? "Không tìm thấy dữ liệu kỳ đã chọn." : "Chưa có kỳ lương. Mở kỳ tháng này ở tab Nhân viên."} />
           ) : null}
           {source.data && payrollData && !source.dataLoading ? (
             <>
               <StepNav
                 active={activeStep}
                 done={done}
-                pending={pending}
+                pending={closed ? 0 : pending}
                 onSelect={setStep}
               />
 
               {activeStep === 1 ? (
                 <>
+                  {source.gpsSyncSuppressed && !closed ? <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
+                    Vừa tải lại dữ liệu nên chưa tự lấy GPS. Bấm <span className="font-medium text-foreground">Lấy chấm công GPS</span> bên dưới nếu cần.
+                  </p> : null}
+                  <div className="grid items-start gap-4 xl:grid-cols-2">
                   <AttendanceSourceStep
                     data={source.data}
                     source={source}
                     canEdit={canEdit}
-                    onOpenEmployees={() => goSettings("employees")}
+                    onOpenEmployees={() => setTab("settings")}
                     onImported={setPeriodId}
                   />
                   <AttendanceReviewExportCard data={source.data} issueReviews={source.issueReviews} approved={approved} />
+                  </div>
                   <NextStep label={pending > 0 ? `Sang bước 2 · ${pending} vấn đề` : "Sang bước 3 · Xem trước & duyệt"} onClick={() => setStep(pending > 0 ? 2 : 3)} disabled={!hasAttendance} />
                 </>
               ) : null}
 
               {activeStep === 2 ? (
                 <>
-                  <IssueReviewCard
+                  {closed && pending > 0 ? (
+                    <div className="flex flex-col gap-2 rounded-xl border bg-muted/40 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+                      <span>
+                        {locked
+                          ? `Kỳ đã chốt. ${pending} vấn đề chưa xét được giữ nguyên, không xử lý được nữa.`
+                          : `Đã duyệt chấm công, ${pending} vấn đề chưa xét. Bỏ duyệt ở bước 3 để xử lý.`}
+                      </span>
+                      {!locked && canEdit ? (
+                        <Button variant="outline" className="h-10 self-start sm:self-auto" onClick={() => setStep(3)}>Sang bước 3</Button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <IssueReviewCard key={source.data.id + activeStep}
                     data={source.data}
                     source={source}
                     canEdit={canEdit}
@@ -255,13 +311,13 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
                     mode="issues"
                     onApproved={() => setStep(4)}
                   />
-                  <NextStep label="Sang bước 3 · Xem trước & duyệt" onClick={() => setStep(3)} disabled={pending > 0} hint={pending > 0 ? `Còn ${pending} vấn đề chưa xử lý` : undefined} />
+                  <NextStep label="Sang bước 3 · Xem trước & duyệt" onClick={() => setStep(3)} disabled={pending > 0 && !closed} hint={pending > 0 && !closed ? `Còn ${pending} vấn đề chưa xử lý` : undefined} />
                 </>
               ) : null}
 
               {activeStep === 3 ? (
                 <>
-                  <IssueReviewCard
+                  <IssueReviewCard key={source.data.id + activeStep}
                     data={source.data}
                     source={source}
                     canEdit={canEdit}
@@ -273,7 +329,7 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
                       setStep(4);
                     }}
                   />
-                  <PayrollDraftSection
+                  <PayrollDraftSection key={source.data.id}
                     data={previewData ?? payrollData}
                     source={source}
                     canEdit={canEdit}
@@ -291,6 +347,7 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
               {activeStep === 4 ? (
                 <Card>
                   <CardContent className="space-y-4 py-5">
+                    {wholePeriod}
                     {!(approved || locked) ? (
                       <p className="text-sm text-muted-foreground">Duyệt bảng chấm công ở bước 3 trước, rồi mới xuất và chốt.</p>
                     ) : null}
@@ -313,7 +370,7 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
                           </p>
                         </div>
                         {!locked ? (
-                          <Button variant="outline" className="h-11 w-full gap-2 sm:w-48" onClick={() => setConfirmLock(true)} disabled={!approved}>
+                          <Button variant="outline" className="h-11 w-full gap-2 sm:w-48" onClick={() => setConfirmLock(true)} disabled={!approved || !totals || locking}>
                             <Lock className="h-4 w-4" />
                             Chốt kỳ
                           </Button>
@@ -328,32 +385,36 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
                           <p className="font-medium">Phát hành phiếu lương</p>
                           <p className="text-sm text-muted-foreground">
                             {!locked
-                              ? "Mở sau khi chốt kỳ. Nhân viên xem tại luong.banhmique.vn."
+                              ? "Tự phát hành khi chốt kỳ. Nhân viên xem tại luong.banhmique.vn."
                               : source.publishedCount > 0
                               ? `Đã phát hành ${source.publishedCount} phiếu lương.`
                               : "Chưa phát hành phiếu lương."}
                           </p>
                         </div>
-                        <Button variant="outline" className="h-11 w-full gap-2 sm:w-48" onClick={() => void publish()} disabled={!locked || publishing}>
-                          {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                          {source.publishedCount > 0 ? "Phát hành lại" : "Phát hành"}
-                        </Button>
+                        {locked ? (
+                          <Button variant="outline" className="h-11 w-full gap-2 sm:w-48" onClick={() => void publish()} disabled={publishing}>
+                            {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                            {source.publishedCount > 0 ? "Phát hành lại" : "Phát hành"}
+                          </Button>
+                        ) : null}
                       </div>
                     ) : null}
                   </CardContent>
                 </Card>
               ) : null}
 
+              {activeStep === 1 ? (
               <Section id="tools" title="Công cụ khác · đối chiếu lịch ca · lưới chấm công" open={toolsOpen} onToggle={() => setToolsOpen((value) => !value)}>
                 <AttendanceTools data={source.data} />
               </Section>
-              {canEdit ? (
+              ) : null}
+              {canEdit && activeStep === 1 ? (
                 <Section id="board" title="Xem ngày khác · xếp hạng đúng giờ" open={boardOpen} onToggle={() => setBoardOpen((value) => !value)}>
                   <AttendanceBoard />
                 </Section>
               ) : null}
 
-              <PayrollExportDialog
+              <PayrollExportDialog key={source.data.id}
                 open={exportOpen}
                 onOpenChange={setExportOpen}
                 data={payrollData}
@@ -362,9 +423,11 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
               />
             </>
           ) : null}
+          </>}
         </TabsContent>
 
         <TabsContent value="settings" className="space-y-3">
+          {!waiting && !loadError && <>
           {canEdit && current && !current.period ? (
             <Card className="border-amber-300" data-open-period>
               <CardContent className="flex flex-col gap-3 py-4 text-sm sm:flex-row sm:items-center sm:justify-between">
@@ -386,37 +449,21 @@ export function BepBnPayrollPanel({ useData, canEdit, canLock }: BepBnPayrollPan
               </CardContent>
             </Card>
           ) : null}
-          <Section id="employees" title="Hồ sơ nhân viên" open={openSections.has("employees")} onToggle={() => toggleSection("employees")}>
-            {source.data ? (
-              <CatalogSection data={source.data} source={source} canEdit={canEdit} canManagePhones={canEdit} />
-            ) : (
-              <EmptyCard text="Chưa có hồ sơ nhân viên. Mở kỳ lương tháng này để bắt đầu thêm nhân viên." />
-            )}
-          </Section>
-          <Section id="delivery" title="Giao hàng · phân công điểm · công tháng" open={openSections.has("delivery")} onToggle={() => toggleSection("delivery")}>
-            <DeliveryAdmin employees={source.data?.employees ?? []} canEdit={canEdit} />
-          </Section>
-          {canEdit ? (
-            <Section id="shifts" title="Xếp ca bếp" open={openSections.has("shifts")} onToggle={() => toggleSection("shifts")}>
-              <ShiftBoard />
-            </Section>
-          ) : null}
-          {canEdit ? (
-            <Section id="gps" title="Chấm công GPS · duyệt ngày công · máy" open={openSections.has("gps")} onToggle={() => toggleSection("gps")}>
-              <GpsAttendanceAdmin employees={source.data?.employees ?? []} />
-            </Section>
-          ) : null}
+          {source.data ? <CatalogSection key={source.data.id} data={source.data} source={source} canEdit={canEdit} canManagePhones={canEdit} /> :
+            <EmptyCard text="Chưa có hồ sơ nhân viên trong kỳ." />}
+          </>}
         </TabsContent>
       </Tabs>
 
-      <AlertDialog open={confirmLock} onOpenChange={setConfirmLock}>
-        <AlertDialogContent>
+      <AlertDialog open={confirmLock && !!totals} onOpenChange={setConfirmLock}>
+        <AlertDialogContent className="max-w-[min(94vw,30rem)]">
           <AlertDialogHeader>
             <AlertDialogTitle>Chốt {selected?.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              Sau khi chốt, kỳ bị khoá: không nhập thêm chấm công, không điều chỉnh, không ghi đè. Không có thao tác mở khoá.
+              Chốt sẽ khoá kỳ và tự phát hành phiếu lương: không nhập thêm chấm công, không điều chỉnh, không ghi đè. Không có thao tác mở khoá.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {wholePeriod}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={locking}>Huỷ</AlertDialogCancel>
             <AlertDialogAction
@@ -475,20 +522,10 @@ function EmptyCard({ text }: { text: string }) {
   );
 }
 
-function ErrorCard({ message }: { message: string }) {
-  return (
-    <Card className="border-destructive/40">
-      <CardContent role="alert" className="py-3 text-sm text-destructive">
-        {message}
-      </CardContent>
-    </Card>
-  );
-}
-
 const STEPS: { step: Step; label: string }[] = [
   { step: 1, label: "Chấm công" },
-  { step: 2, label: "Xử lý vấn đề" },
-  { step: 3, label: "Xem trước & duyệt" },
+  { step: 2, label: "Xử lý" },
+  { step: 3, label: "Duyệt" },
   { step: 4, label: "Xuất & chốt" },
 ];
 
@@ -506,24 +543,23 @@ function StepNav({ active, done, pending, onSelect }: { active: Step; done: Reco
             onClick={() => onSelect(step)}
             aria-current={isActive ? "step" : undefined}
             className={cn(
-              // Fixed height, icon pinned to the top and a 2-line label slot so
-              // every step lines up whether its label wraps or not.
-              "flex h-[78px] flex-col items-center justify-start gap-1.5 rounded-xl border px-1 pt-3 text-center text-[11px] leading-tight transition-colors sm:h-14 sm:flex-row sm:justify-center sm:gap-2 sm:pt-0 sm:text-sm",
-              isActive ? "border-foreground bg-foreground text-background" : "bg-card hover:bg-muted/60",
+              "relative flex flex-col items-center gap-1 py-1 text-center text-xs before:absolute before:left-1/2 before:top-4 before:h-px before:w-full before:bg-border last:before:hidden hover:text-primary sm:text-sm",
+              isActive && "font-bold text-primary",
+              isDone && "before:bg-primary",
             )}
           >
             <span
               className={cn(
-                "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold",
-                isActive ? "bg-background text-foreground" : isDone ? "bg-emerald-600 text-white" : "bg-muted text-muted-foreground",
+                "relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full ring-4 ring-background text-xs font-semibold",
+                isActive || isDone ? "bg-primary text-primary-foreground" : "border bg-card text-muted-foreground",
               )}
             >
               {isDone && !isActive ? <Check className="h-3.5 w-3.5" /> : step}
             </span>
-            <span className="flex min-h-[2.5em] items-start font-medium sm:min-h-0 sm:items-center">
+            <span className="leading-tight">
               <span>
               {label}
-              {step === 2 && pending > 0 ? <span className={cn("ml-1 tabular-nums", isActive ? "" : "text-amber-700")}>({pending})</span> : null}
+              {step === 2 && !isActive && pending > 0 ? <span className={cn("ml-1 tabular-nums", isActive ? "" : "text-amber-700")}>({pending})</span> : null}
               </span>
             </span>
           </button>

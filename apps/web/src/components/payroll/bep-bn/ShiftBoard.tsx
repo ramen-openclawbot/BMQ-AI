@@ -118,9 +118,23 @@ export function ShiftBoard() {
           ) : !board || types.length === 0 ? (
             <p className="text-sm text-muted-foreground">Chưa có ca nào. Bấm “Ca và số người cần” để thêm ca trước khi mở đăng ký.</p>
           ) : (
-            <div className="overflow-x-auto rounded-md border">
+            <div>
+            <div className="space-y-2 md:hidden">{dates.map(date=>
+              <details key={date} className="rounded-xl border">
+                <summary className="cursor-pointer p-3 text-sm font-semibold">{weekdayOf(date)} {dayMonth(date)} · {closed.has(date)?"Bếp nghỉ":board.employees.filter(e=>e.entries.some(x=>x.work_date===date && x.state==="registered" && x.shift_code)).length+" người"}</summary>
+                <Button variant="outline" className="m-2" onClick={()=>{
+                  const next=new Set(closed);
+                  if(next.has(date)) next.delete(date);else next.add(date);
+                  void run(()=>admin.setClosedDates.mutateAsync({weekStart,dates:[...next].sort()}),next.has(date)?"Đã đặt ngày bếp nghỉ":"Đã mở lại ngày");
+                }}>{closed.has(date)?"Mở lại ngày":"Đặt bếp nghỉ"}</Button>
+                {!closed.has(date) && <table className="w-full table-fixed text-xs [&_td:first-child]:static [&_td:last-child]:hidden">
+                  <tbody>{board.employees.map(employee=><EmployeeRow key={employee.employee_code} employee={employee} dates={[date]} closed={closed} types={types} toneOf={toneOf} busy={admin.setEntry.isPending}
+                  onChange={(workDate,shiftCode)=>run(()=>admin.setEntry.mutateAsync({weekStart,employeeCode:employee.employee_code,workDate,shiftCode}),"Đã cập nhật ca")}/>)}</tbody>
+                </table>}
+              </details>)}</div>
+            <div className="hidden max-h-[65vh] overflow-auto rounded-md border md:block">
               <table className="w-full min-w-[720px] text-sm">
-                <thead className="text-xs">
+                <thead className="sticky top-0 z-20 bg-card text-xs">
                   <tr className="bg-muted/40">
                     <th className="sticky left-0 z-10 min-w-[150px] bg-muted/40 px-3 py-2 text-left font-medium">Nhân viên</th>
                     {dates.map((date) => (
@@ -164,7 +178,7 @@ export function ShiftBoard() {
                   <CoverageRows board={board} dates={dates} closed={closed} timeOf={timeOf} />
                 </tbody>
               </table>
-            </div>
+            </div></div>
           )}
           {board && types.length > 0 ? (
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">

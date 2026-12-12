@@ -12,7 +12,8 @@ import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { AttendanceParseError, parseAttendanceFile, type AttendanceFileParseResult } from "@/lib/payroll-bn/attendance-parser.ts";
 import { detectAnomalies, type Anomaly } from "@/lib/payroll-bn/anomalies.ts";
-import { issueKey, requiresReview, reviewKey, summarizeIssues } from "@/lib/payroll-bn/issue-review.ts";
+import { selectReviewItems, checkReviewSelectionSnapshot, summarizePendingIssues, type ReviewSelection } from "@/lib/payroll-bn/review-selection.ts";
+import { issueKey, requiresReview, reviewKey } from "@/lib/payroll-bn/issue-review.ts";
 import type { AttendanceRow } from "@/lib/payroll-bn/types.ts";
 import type { BepBnDataSource, BepBnPeriodData } from "./types";
 import { ANOMALY_LABELS, datesBetween, formatDayMonth, formatTime } from "./format";
@@ -241,7 +242,7 @@ export function AttendanceSourceStep({
               : `Đã có chấm công đến ${formatDayMonth(lastDate)} · ${people} người · ${punched.length} lượt ngày`}
           </p>
           <p className="text-muted-foreground">
-            Chấm công App/GPS được tự lấy mỗi sáng 05:10 cho kỳ chưa duyệt, và mỗi khi mở trang này. Bấm "Lấy chấm công GPS" bên dưới để lấy ngay.
+            Gồm GPS và máy chấm công. Xem trước theo ngày để kiểm tra riêng GPS.
           </p>
         </CardContent>
       </Card>
@@ -383,8 +384,27 @@ export function IssueReviewCard({
   const canDecide = canEdit && !locked && !approved;
   const reviewable = useMemo(() => anomalies.filter(requiresReview), [anomalies]);
   const reviews = useMemo(() => new Map(source.issueReviews.map((item) => [reviewKey(item), item])), [source.issueReviews]);
-  const summary = summarizeIssues(anomalies, source.issueReviews);
-  const visible = onlyPending ? reviewable.filter((item) => !reviews.has(issueKey(item))) : reviewable;
+  const summary = summarizePendingIssues(anomalies, source.issueReviews);
+  const [filters, setFilters] = useState(["", "", ""]);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [selectedKeys,setSelectedKeys] = useState(new Set<string>());
+  const [batch,setBatch] = useState<ReviewSelection|null>(null);
+  const [feedback,setFeedback] = useState("");
+  const groupOf = new Map(data.employees.map(e=>[e.code,e.group]));
+  const fields = (item:Anomaly) => [groupOf.get(item.employeeCode) ?? "Chưa phân nhóm",item.date ?? "",item.code];
+  const distinct = [...new Map(reviewable.map(item=>[issueKey(item),item])).values()];
+  const visible = distinct.filter(item=>(!onlyPending || !reviews.has(issueKey(item))) &&
+    fields(item).every((value,i)=> !filters[i] || filters[i]===value))
+    .sort((a,b)=>a.employeeCode.localeCompare(b.employeeCode)||String(a.date).localeCompare(String(b.date)));
+  const choices = {period:data.period, anomalies, reviews:source.issueReviews, selectedKeys,
+    visibleKeys:new Set(visible.map(issueKey)), reviewsError:source.issueReviewsError,
+    reviewsLoaded:!source.issueReviewsLoading && !source.issueReviewsRetrying && !source.issueReviewsPaused};
+  const selection = selectReviewItems(choices);
+  const punch = new Map(data.rows.map(row=>[row.employeeCode+"|"+row.date,row]));
+  const timeLabel = (item:Anomaly) => {
+    const row=punch.get(item.employeeCode+"|"+item.date);
+    return `${item.date ? formatDayMonth(item.date) : ""} · ${row?.checkIn?.slice(0,5) || "--:--"} → ${row?.checkOut?.slice(0,5) || "--:--"}`;
+  };
   const employeeNames = useMemo(
     () => new Map(data.employees.map((employee) => [employee.code, employee.name.trim()])),
     [data.employees],
@@ -418,22 +438,32 @@ export function IssueReviewCard({
     }
   };
 
-  const acceptAllPending = () =>
-    run(
-      "bulk",
-      async () => {
-        const queue = reviewable.filter((item) => !reviews.has(issueKey(item)));
-        let next = 0;
-        const worker = async () => {
-          while (next < queue.length) {
-            const item = queue[next++];
-            await decide(item, "accepted");
-          }
-        };
-        await Promise.all(Array.from({ length: Math.min(BULK_CONCURRENCY, queue.length) }, worker));
-      },
-      "Đã chấp nhận các vấn đề còn lại",
-    );
+  const sending = useRef(false);
+  const confirmBatch = () => {
+    if (!batch || !canDecide || busy || sending.current) return;
+    const check = checkReviewSelectionSnapshot({...choices,snapshot:batch});
+    setBatch(null);
+    if (!check.ok || !check.selection.issueCount) {
+      setFeedback(check.ok === false ? check.message : "Chưa chọn dòng nào.");
+      return;
+    }
+    const queue=check.selection.items;
+    sending.current=true;
+    setFeedback("");
+    void run("bulk",async()=>{
+      let saved=0;
+      try {
+        for (let i=0;i<queue.length;i+=BULK_CONCURRENCY) {
+          const results=await Promise.allSettled(queue.slice(i,i+BULK_CONCURRENCY).map(row=>decide(row.anomaly,"accepted")));
+          saved+=results.filter(r=>r.status==="fulfilled").length;
+          if(results.some(r=>r.status==="rejected")) break;
+        }
+        setSelectedKeys(new Set());
+        setFeedback(saved===queue.length ? "Đã chấp nhận "+saved+" vấn đề." :
+          "Đã xác nhận lưu "+saved+"/"+queue.length+". Kiểm tra lại danh sách trước khi chọn tiếp.");
+      } finally {sending.current=false;}
+    });
+  };
 
   const confirmExclude = () => {
     setNoteTouched(true);
@@ -492,23 +522,21 @@ export function IssueReviewCard({
 
   return (
     <Card>
-      <CardHeader className="pb-3">
+      <CardHeader className="p-3 sm:p-4">
         <CardTitle className="text-base flex flex-wrap items-center gap-2">
           {mode === "approve" ? <CheckCircle2 className="h-4 w-4" /> : <ShieldCheck className="h-4 w-4" />}
-          {mode === "approve" ? "Ngày công chuẩn & duyệt" : "Vấn đề cần xử lý"}
+          {mode === "approve" ? "Ngày công chuẩn & duyệt" : onlyPending ? "Cần xử lý" : "Tất cả vấn đề"}
           {showIssues ? (
-            <Badge variant={summary.pending === 0 ? "secondary" : "outline"}>
-              {summary.reviewed}/{summary.total} đã xử lý
-            </Badge>
+            <>
+              <span className="rounded-md bg-warning/70 px-2 py-1 text-xs">{summary.pending} vấn đề</span>
+              {summary.total > 0 && <Button className="ml-auto h-10 md:hidden" variant="outline" size="sm"
+                aria-expanded={filtersOpen} onClick={()=>setFiltersOpen(!filtersOpen)}>Bộ lọc{filters.some(Boolean) ? " •" : ""}</Button>}
+            </>
           ) : null}
         </CardTitle>
-        <CardDescription>
-          {mode === "approve"
-            ? "Kiểm tra ngày công chuẩn và bảng lương bên dưới. Đúng thì Duyệt; sau đó sang bước 4 để xuất và chốt."
-            : "Các ngày thiếu giờ vào hoặc giờ ra. Chấp nhận để tính bình thường, hoặc Không tính (ghi lý do)."}
-        </CardDescription>
+        {showApproval && <CardDescription>Kiểm tra ngày công chuẩn và bảng lương bên dưới trước khi duyệt.</CardDescription>}
       </CardHeader>
-      <CardContent className="space-y-3">
+      <CardContent className="space-y-3 px-3 pb-3 sm:px-4">
         {showApproval && groups.length > 0 ? (
           <div className="space-y-2 rounded-md border px-3 py-3">
             <div className="flex items-center justify-between gap-2">
@@ -560,15 +588,6 @@ export function IssueReviewCard({
             )}
           </div>
         ) : null}
-        {mode === "issues" && summary.pending > 0 && canDecide ? (
-          <div className="flex flex-col gap-2 rounded-md border bg-muted/40 px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
-            <span className="text-sm">Còn {summary.pending} vấn đề chưa xử lý.</span>
-            <Button variant="outline" disabled={busy !== null} onClick={() => void acceptAllPending()} className="gap-2 self-start">
-              {busy === "bulk" ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-              Chấp nhận tất cả còn lại
-            </Button>
-          </div>
-        ) : null}
         {showApproval ? (
         <div className="flex flex-col gap-3 rounded-md border bg-muted/40 px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
           {approved ? (
@@ -583,17 +602,11 @@ export function IssueReviewCard({
                 : summary.pending > 0
                 ? `Còn ${summary.pending} vấn đề chưa xử lý ở bước 2. Xử lý hết để duyệt.`
                 : mode === "approve"
-                ? "Kiểm tra bảng lương bên dưới; đúng thì Duyệt."
+                ? "Kiểm tra toàn bộ bảng lương trước khi duyệt."
                 : "Đã xử lý hết. Bấm Xem trước kỳ lương để kiểm tra từng người; đúng thì Duyệt."}
             </span>
           )}
           <div className="flex flex-wrap gap-2">
-            {mode === "all" && !approved && summary.pending > 0 && canDecide ? (
-              <Button variant="outline" disabled={busy !== null} onClick={() => void acceptAllPending()} className="gap-2">
-                {busy === "bulk" ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-                Chấp nhận tất cả còn lại
-              </Button>
-            ) : null}
             {mode === "all" && !approved && onPreview ? (
               <Button variant="outline" disabled={daysInvalid || busy !== null} onClick={openPreview} className="gap-2">
                 <Eye className="h-4 w-4" />
@@ -619,44 +632,78 @@ export function IssueReviewCard({
         </div>
         ) : null}
 
-        {showIssues && summary.total > 0 ? (
+        {showIssues && summary.total > 0 && <div className={cn("items-center justify-between gap-3 md:flex", filtersOpen ? "grid" : "hidden")}>
           <div className="flex items-center gap-2">
-            <Switch id="bep-bn-only-pending" checked={onlyPending} onCheckedChange={setOnlyPending} />
+            <Switch id="bep-bn-only-pending" checked={onlyPending} onCheckedChange={v=>{setOnlyPending(v);setSelectedKeys(new Set());}} />
             <Label htmlFor="bep-bn-only-pending" className="text-sm font-normal">
-              Chỉ hiện vấn đề chưa xử lý
+              Chỉ hiện chưa xử lý
             </Label>
           </div>
-        ) : null}
-
+          <div className="grid min-w-0 grid-cols-3 gap-2 md:w-3/5">
+            {["Nhóm","Ngày","Loại lỗi"].map((label,i)=><label key={label} className="min-w-0 text-xs font-medium text-muted-foreground"><span className="sr-only">{label}</span>
+              <select className="mt-1 block h-11 w-full min-w-0 truncate rounded-lg border bg-background px-2 text-sm text-foreground" value={filters[i]} disabled={!!busy}
+                onChange={e=>{setFilters(filters.map((v,j)=>i===j?e.target.value:v));setSelectedKeys(new Set());setFeedback("");}}>
+                <option value="">{label}</option>
+                {[...new Set(distinct.map(item=>fields(item)[i]))].sort().map(value=><option key={value} value={value}>
+                  {i===2 ? ANOMALY_LABELS[value as Anomaly["code"]] : i===1 ? formatDayMonth(value) : value}
+                </option>)}
+              </select>
+            </label>)}
+          </div>
+          </div>}
+          {showIssues && summary.total>0 && <>
+          {feedback && <p role="status" className="text-sm font-medium">{feedback}</p>}
+          <Dialog open={!!batch} onOpenChange={open=>{if(!open)setBatch(null);}}>
+            <DialogContent className="max-h-[90dvh] w-[94vw] overflow-y-auto sm:max-w-lg">
+              <DialogHeader><DialogTitle>Chấp nhận công · {data.period.code}</DialogTitle>
+              <DialogDescription>{batch?.employeeCount} người · {batch?.employeeDayCount} ngày công · {batch?.issueCount} vấn đề. Giữ nguyên công cho các dòng dưới đây.</DialogDescription></DialogHeader>
+              <ul className="max-h-[45dvh] divide-y overflow-auto text-sm">{batch?.items.map(row=><li key={row.key} className="py-2">
+                <b>{employeeLabel(row.anomaly)}</b><p>{timeLabel(row.anomaly)} · {ANOMALY_LABELS[row.issueCode]}</p>
+              </li>)}</ul>
+              <DialogFooter className="gap-2"><Button variant="outline" onClick={()=>setBatch(null)}>Quay lại</Button>
+              <Button onClick={confirmBatch} disabled={!!busy}>Chấp nhận {batch?.issueCount} vấn đề</Button></DialogFooter>
+            </DialogContent>
+          </Dialog>
+        </>}
         {!showIssues ? null : summary.total === 0 ? (
           <p className="text-sm text-muted-foreground">Không có vấn đề nào cần xử lý.</p>
         ) : visible.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Đã xử lý hết các vấn đề.</p>
+          <p className="text-sm text-muted-foreground">{summary.pending ? "Không có dòng phù hợp. Hãy đổi bộ lọc." : "Đã xử lý hết các vấn đề."}</p>
         ) : (
-          <ul className="max-h-[420px] divide-y overflow-y-auto rounded-md border">
-            {visible.map((item) => {
+          <ul className="space-y-2 lg:space-y-0 lg:divide-y lg:rounded-lg lg:border">
+            <li aria-hidden="true" className="hidden rounded-t-lg bg-muted px-3 py-3 text-xs font-semibold lg:grid lg:grid-cols-[minmax(0,1.4fr)_4rem_4rem_4rem_minmax(0,1fr)_13rem] lg:gap-2">
+              <span>Nhân viên</span><span>Ngày</span><span>Vào</span><span>Ra</span><span>Vấn đề</span><span>{canDecide && "Hành động"}</span>
+            </li>
+            {visible.map(item => {
               const key = issueKey(item);
               const review = reviews.get(key);
+              const row = punch.get(item.employeeCode+"|"+item.date);
               return (
-                <li key={key} className="flex flex-col gap-2 px-3 py-2 text-sm sm:flex-row sm:items-center sm:justify-between">
-                  <div className="min-w-0">
-                    <p className="mb-1 break-words font-medium">{employeeLabel(item)}</p>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant="outline" className={cn(item.severity === "error" && "border-destructive text-destructive")}>
-                        {ANOMALY_LABELS[item.code]}
-                      </Badge>
+                <li key={key} className={cn("grid grid-cols-2 items-center gap-2 rounded-xl border p-3 text-sm tabular-nums lg:grid-cols-[minmax(0,1.4fr)_4rem_4rem_4rem_minmax(0,1fr)_13rem] lg:rounded-none lg:border-0 lg:border-t",
+                  selectedKeys.has(key) && !review && "border-primary/30 bg-primary/10")}>
+                  <label className="col-start-1 col-end-3 row-start-1 flex min-w-0 items-center gap-2 pr-14 lg:col-auto lg:row-auto lg:pr-0">
+                      {canDecide && !review && <input type="checkbox" className="h-5 w-5 shrink-0 accent-primary" aria-label={"Chọn "+employeeLabel(item)+" "+item.date+" "+ANOMALY_LABELS[item.code]}
+                        disabled={!!busy} checked={selectedKeys.has(key)} onChange={()=>{const next=new Set(selectedKeys);if(next.has(key))next.delete(key);else next.add(key);setSelectedKeys(next);setFeedback("");}}/>}
+                    <span><strong className="block">{employeeLabel(item)}</strong><span className="text-xs text-muted-foreground">{fields(item)[0]}</span></span>
+                  </label>
+                  <span className="pointer-events-none col-start-2 row-start-1 self-start text-right lg:col-auto lg:row-auto lg:self-center lg:text-left">{item.date && formatDayMonth(item.date)}</span>
+                  <span><span className="block text-xs text-muted-foreground lg:sr-only">Vào</span>{row?.checkIn?.slice(0,5) || "—"}</span>
+                  <span className="border-l pl-3 lg:border-0 lg:pl-0"><span className="block text-xs text-muted-foreground lg:sr-only">Ra</span>{row?.checkOut?.slice(0,5) || "—"}</span>
+                  <div className="col-span-2 row-start-2 space-y-1 text-xs lg:col-span-1 lg:row-auto">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className={cn("font-medium",item.severity==="error" && "text-destructive")}><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-warning ring-1 ring-foreground/20"/>{ANOMALY_LABELS[item.code]}</span>
                       {review ? (
                         <Badge variant="secondary">{review.decision === "accepted" ? "Đã chấp nhận" : "Không tính ngày này"}</Badge>
                       ) : null}
                     </div>
-                    <p className="mt-1">{item.detail}</p>
+                    {item.code !== "missing_check_out" && item.code !== "missing_check_in" ? <p className="mt-1">{item.detail}</p> : null}
                     {review?.note ? <p className="text-xs text-muted-foreground">Lý do: {review.note}</p> : null}
                   </div>
                   {canDecide ? (
-                    <div className="flex shrink-0 gap-2">
+                    <div className="col-span-2 grid grid-cols-2 gap-2 lg:col-span-1 [&_button]:h-11 [&_button]:px-1 lg:[&_button]:h-9">
                       <Button
                         size="sm"
-                        variant={review?.decision === "accepted" ? "secondary" : "outline"}
+                        variant={review?.decision === "accepted" ? "secondary" : "default"}
                         disabled={busy !== null}
                         onClick={() => void run(key, () => decide(item, "accepted"))}
                       >
@@ -681,10 +728,20 @@ export function IssueReviewCard({
             })}
           </ul>
         )}
+        {showIssues && <>
+          {canDecide && summary.pending>0 && <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-1 border-t bg-card py-2 pb-[max(.5rem,env(safe-area-inset-bottom))]">
+            <Button variant="ghost" className="px-1 text-xs" disabled={!!busy || !visible.some(item=>!reviews.has(issueKey(item)))} onClick={()=>{
+              const pendingKeys=visible.map(issueKey).filter(key=>!reviews.has(key));
+              setSelectedKeys(new Set(selection.issueCount===pendingKeys.length?[]:pendingKeys));
+            }}>{selection.issueCount && selection.issueCount===visible.filter(item=>!reviews.has(issueKey(item))).length?"Bỏ chọn":"Chọn tất cả"}</Button>
+            <Button className="h-11" disabled={!selection.issueCount || !!busy} onClick={()=>setBatch(selection)}>
+              {busy==="bulk"?"Đang lưu…":"Xem lại ("+selection.issueCount+")"}</Button>
+          </div>}
+        </>}
       </CardContent>
 
       <Dialog open={excluding !== null} onOpenChange={(open) => (!open ? setExcluding(null) : undefined)}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[90dvh] w-[94vw] overflow-auto sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Không tính ngày này</DialogTitle>
             <DialogDescription className="break-words">

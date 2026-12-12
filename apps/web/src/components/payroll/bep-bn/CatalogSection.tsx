@@ -68,7 +68,11 @@ export function CatalogSection({ data, source, canEdit, canManagePhones = false 
       }),
     [data],
   );
-  const selected = summary.groups.find((group) => group.group === selectedGroup) ?? null;
+  const [search,setSearch]=useState("");
+  const fold=(v:string)=>v.toLocaleLowerCase("vi").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/đ/g,"d");
+  const query=fold(search.trim());
+  const matches=summary.groups.flatMap(g=>g.employees).filter(({employee:e})=>fold(e.name+" "+e.code).includes(query));
+  const selected = query ? {group:"Kết quả tìm kiếm",employees:matches,fund:0} : summary.groups.find((group) => group.group === selectedGroup) ?? null;
 
   const openEditor = (employee: PayrollEmployee | null) => {
     setEditing(employee);
@@ -76,6 +80,7 @@ export function CatalogSection({ data, source, canEdit, canManagePhones = false 
   };
   const pickGroup = (group: PayrollGroup) => {
     const next = selectedGroup === group ? null : group;
+    setSearch("");
     setSelectedGroup(next);
     setExpanded(null);
     // Phones: the list opens below the tiles, so bring it into view.
@@ -103,12 +108,14 @@ export function CatalogSection({ data, source, canEdit, canManagePhones = false 
         ) : null}
       </CardHeader>
       <CardContent className="space-y-4">
+        <Input type="search" aria-label="Tìm nhân viên" placeholder="Tìm tên hoặc mã nhân viên" className="h-11" value={search} onChange={e=>{setSearch(e.target.value);setExpanded(null);}}/>
         {data.employees.length === 0 ? (
           <p className="text-sm text-muted-foreground">Kỳ này chưa có nhân viên. Thêm nhân viên trước khi lập bảng lương.</p>
         ) : (
           <>
+            {!query && <div className="space-y-4">
             <section className="rounded-2xl bg-muted/60 p-4 sm:p-5" data-catalog-summary aria-label="Tổng quan nhân sự">
-              <p className="text-xs font-medium text-muted-foreground">Quỹ lương tháng hiện nay</p>
+              <p className="text-xs font-medium text-muted-foreground">Quỹ lương kỳ {data.period.code}</p>
               <p className="mt-0.5 break-all text-[28px] font-semibold leading-tight tabular-nums sm:text-4xl" data-catalog-fund>
                 {formatAdjustmentValue(summary.fund)}
                 <span className="ml-1 text-base font-normal text-muted-foreground">đ</span>
@@ -197,23 +204,24 @@ export function CatalogSection({ data, source, canEdit, canManagePhones = false 
               })}
             </div>
 
+</div>}
             {selected ? (
               <section id="catalog-group-panel" className="rounded-2xl border" data-catalog-group-panel={selected.group}>
                 <header className="flex items-center justify-between gap-3 border-b px-4 py-3">
                   <div className="min-w-0">
                     <p className="text-sm font-semibold">{selected.group}</p>
                     <p className="text-xs text-muted-foreground">
-                      {selected.employees.length} hồ sơ · quỹ {formatAdjustmentValue(selected.fund)} đ
+                      {selected.employees.length} hồ sơ {!query && <>· quỹ {formatAdjustmentValue(selected.fund)} đ</>}
                     </p>
                   </div>
-                  <Button variant="ghost" size="sm" className="h-8 px-2 text-xs" onClick={() => setSelectedGroup(null)}>
+                  <Button variant="ghost" size="sm" className="h-8 px-2 text-xs" onClick={() => {setSearch("");setSelectedGroup(null);}}>
                     Thu gọn
                   </Button>
                 </header>
                 {selected.employees.length === 0 ? (
-                  <p className="px-4 py-5 text-sm text-muted-foreground">Nhóm này chưa có nhân viên.</p>
+                  <p className="px-4 py-5 text-sm text-muted-foreground">{query?"Không tìm thấy nhân viên.":"Nhóm này chưa có nhân viên."}</p>
                 ) : (
-                  <ul className="divide-y" data-employee-cards>
+                  <ul className="relative divide-y xl:min-h-[32rem] xl:pr-[50%] xl:[&_[id^=employee-detail-]]:absolute xl:[&_[id^=employee-detail-]]:right-0 xl:[&_[id^=employee-detail-]]:top-0 xl:[&_[id^=employee-detail-]]:w-1/2 xl:[&_[id^=employee-detail-]]:border-l" data-employee-cards>
                     {selected.employees.map((item) => (
                       <EmployeeRow
                         key={item.employee.code}
@@ -352,7 +360,7 @@ function EmployeeRow({
   const start = employee.startDate ? employee.startDate.split("-").reverse().slice(0, 2).join("/") : null;
 
   return (
-    <li data-employee-card={employee.code}>
+    <li className={open ? "bg-muted/50" : ""} data-employee-card={employee.code}>
       <button
         type="button"
         onClick={onToggle}
@@ -593,7 +601,7 @@ function EmployeeDialog({
     shift: shift.trim() !== "" && !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(shift.trim()) ? "Nhập giờ dạng HH:MM, ví dụ 07:00." : null,
     bank: (() => {
       const any = bankName.trim() || bankNumber.trim() || bankHolder.trim();
-      if (!any) return null;
+      if (!any) return bankAccount ? "Muốn xoá tài khoản, hãy dùng nút Xoá tài khoản ngân hàng." : null;
       if (bankName.trim().length < 2) return "Nhập tên ngân hàng.";
       if (!/^[0-9]{6,20}$/.test(bankNumber.replace(/[\s.-]/g, ""))) return "Số tài khoản 6–20 chữ số.";
       if (bankHolder.trim().length < 2) return "Nhập tên chủ tài khoản.";
@@ -604,7 +612,8 @@ function EmployeeDialog({
 
   const submit = async () => {
     setTouched(true);
-    if (!valid) return;
+    if (!valid || saving) return;
+    if (canManagePhones && contact && !phone.trim() && !window.confirm("Xoá số đăng nhập trên mọi kỳ của "+form.name+"?")) return;
     const number = (value: number | null | "invalid") => (value === "invalid" ? null : value);
     setSaving(true);
     try {
@@ -650,8 +659,7 @@ function EmployeeDialog({
           bankHolder.trim().toUpperCase() !== bankAccount.accountHolder
         : bankFilled;
       if (canManagePhones && bankChanged) {
-        if (!bankFilled && bankAccount) await source.deleteBankAccount(code);
-        else if (bankFilled) await source.upsertBankAccount({ employeeCode: code, bankName, accountNumber: bankNumber, accountHolder: bankHolder });
+        if (bankFilled) await source.upsertBankAccount({ employeeCode: code, bankName, accountNumber: bankNumber, accountHolder: bankHolder });
       }
       const nextShift = shift.trim();
       if (canManagePhones && nextShift !== (shiftStart ?? "")) {
@@ -675,17 +683,18 @@ function EmployeeDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[90dvh] w-[94vw] overflow-y-auto sm:max-w-lg [&_input]:min-w-0">
         <DialogHeader>
           <DialogTitle>{employee ? `Sửa ${employee.name}` : "Thêm nhân viên vào kỳ"}</DialogTitle>
-          <DialogDescription>Chỉ áp dụng cho kỳ {data.period.code}.</DialogDescription>
+          <DialogDescription>Lương và đơn giá · kỳ {data.period.code}. Thông tin đăng nhập, giờ vào ca và ngân hàng dùng chung mọi kỳ.</DialogDescription>
         </DialogHeader>
         {payrollLocked ? (
           <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-            Kỳ {data.period.code} đã chốt: chỉ sửa được giờ vào ca và số điện thoại đăng nhập.
+            Kỳ {data.period.code} đã chốt: chỉ sửa được thông tin dùng chung.
           </p>
         ) : null}
         <div className="grid gap-4 sm:grid-cols-2">
+          <h3 className="text-sm font-semibold sm:col-span-2">Hồ sơ và lương · {data.period.code}</h3>
           <fieldset disabled={payrollLocked} className="contents">
           <div className="space-y-2">
             <Label htmlFor="bep-bn-emp-code">Mã chấm công</Label>
@@ -778,6 +787,7 @@ function EmployeeDialog({
             {show(errors.endDate)}
           </div>
           </fieldset>
+          {canManagePhones && <h3 className="border-t pt-4 text-sm font-semibold sm:col-span-2">Dùng chung mọi kỳ</h3>}
           {canManagePhones ? (
             <div className="space-y-2">
               <Label htmlFor="bep-bn-emp-shift">Giờ vào ca</Label>
@@ -849,9 +859,14 @@ function EmployeeDialog({
                 </div>
               </div>
               {show(errors.bank)}
-              {bankAccount && !bankName.trim() && !bankNumber.trim() && !bankHolder.trim() ? (
-                <p className="text-xs text-destructive">Để trống cả 3 ô rồi Lưu sẽ xoá tài khoản ngân hàng của nhân viên này.</p>
-              ) : null}
+              {bankAccount && employee && <Button type="button" variant="outline" className="h-auto min-h-11 whitespace-normal text-destructive" disabled={saving || source.bankAccountsLoading || !!source.bankAccountsError}
+                onClick={async()=>{
+                  if(!window.confirm("Xoá tài khoản "+bankAccount.bankName+" ••••"+bankAccount.accountNumber.slice(-4)+" của "+employee.name+" trên mọi kỳ? Các sửa đổi khác chưa lưu sẽ bị bỏ qua."))return;
+                  setSaving(true);
+                  try {await source.deleteBankAccount(employee.code);toast({title:"Đã xoá tài khoản ngân hàng"});onOpenChange(false);}
+                  catch {toast({title:"Chưa xác nhận được kết quả. Tải lại hồ sơ để kiểm tra.",variant:"destructive"});}
+                  finally {setSaving(false);}
+                }}>Xoá tài khoản ngân hàng</Button>}
             </div>
           ) : null}
         </div>

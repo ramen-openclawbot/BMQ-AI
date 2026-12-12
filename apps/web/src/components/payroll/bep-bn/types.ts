@@ -16,6 +16,7 @@ import type {
 } from "@/lib/payroll-bn/types.ts";
 import type { AnomalyCode } from "@/lib/payroll-bn/anomalies.ts";
 import type { IssueDecision, IssueReview } from "@/lib/payroll-bn/issue-review.ts";
+import type { IssueReviewPanelStatus } from "@/lib/payroll-bn/review-selection.ts";
 import type {
   BepBnEmployeeBankAccount,
   BepBnEmployeeContact,
@@ -102,6 +103,8 @@ export interface BepBnIssueReviewInput {
 export interface BepBnDataSource {
   periods: BepBnPeriodSummary[];
   periodsLoading: boolean;
+  /** True when the browser is offline and the period read is paused. */
+  periodsPaused?: boolean;
   periodsError: string | null;
   /** Current Vietnam month and its period (null when it has not been opened). */
   currentPeriod: {
@@ -117,6 +120,8 @@ export interface BepBnDataSource {
   }>;
   data: BepBnPeriodData | null;
   dataLoading: boolean;
+  /** True when the browser is offline and the period-data read is paused. */
+  dataPaused?: boolean;
   dataError: string | null;
   /** Catalogue of the latest period before the selected one (for suggestions). */
   previousEmployees: PayrollEmployee[];
@@ -125,6 +130,36 @@ export interface BepBnDataSource {
   /** Code of that previous period, or null when there is none. */
   previousPeriodCode: string | null;
   issueReviews: IssueReview[];
+  /** True while the decisions are pending (including a paused/offline read). */
+  issueReviewsLoading?: boolean;
+  /** True when the decision read is paused because the browser is offline. */
+  issueReviewsPaused?: boolean;
+  /** True while a failed read is being retried (button or recovery fetch). */
+  issueReviewsRetrying?: boolean;
+  /**
+   * Why the decision list could not be read, or null. Period-list/data errors
+   * are exposed separately and folded into issueReviewsPanelState.
+   */
+  issueReviewsError?: string | null;
+  /** Error from the last read-only retry, including timeout/cancellation. */
+  issueReviewsRetryError?: string | null;
+  /** True when the decisions on screen are stale because a failed reload left old data. */
+  issueReviewsStale?: boolean;
+  /** Unique pending issue keys after excluding decisions; null until loaded. */
+  issueReviewsPendingCount?: number | null;
+  /** Derived loading/error/empty/ready state for the review panel. */
+  issueReviewsPanelState?: IssueReviewPanelStatus;
+  /**
+   * True when this period open came from Retry, so automatic GPS sync is
+   * intentionally off until the period is reopened normally.
+   */
+  gpsSyncSuppressed?: boolean;
+  /**
+   * Read the period list, the selected period's data and its decisions again.
+   * Read-only: never re-sends a decision and never triggers the GPS sync.
+   * Rejects when any enabled read fails.
+   */
+  retryIssueReviews?: () => Promise<void>;
   /** When the selected period's attendance was approved, or null. */
   attendanceApprovedAt: string | null;
   importAttendance: (input: {

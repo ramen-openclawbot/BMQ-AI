@@ -102,6 +102,7 @@ function CollapsibleSection({
 }
 
 export interface GpsAttendanceAdminProps {
+  focus?: string;
   /** Employees of the selected period, used for names and the per-person switch. */
   employees: PayrollEmployee[];
 }
@@ -111,7 +112,7 @@ export interface GpsAttendanceAdminProps {
  * device approval, incomplete-day approval and the evidence (selfie, distance,
  * suspected proxy). Every write goes through the audited RPCs.
  */
-export function GpsAttendanceAdmin({ employees }: GpsAttendanceAdminProps) {
+export function GpsAttendanceAdmin({ employees, focus }: GpsAttendanceAdminProps) {
   const admin = usePayrollBnAttendanceAdmin();
   const changesQuery = useAttendanceDeviceChanges();
   const { toast } = useToast();
@@ -161,14 +162,14 @@ export function GpsAttendanceAdmin({ employees }: GpsAttendanceAdminProps) {
   // Today's shift is still running: a check-in without a check-out is not an
   // issue until the Vietnam day is over (the staff portal applies the same rule).
   const todayVn = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date());
-  const pendingDays = (list?.days ?? []).filter(
+  const pendingDays = focus && focus !== "days" ? [] : (list?.days ?? []).filter(
     (day) =>
       day.status === "missing_in" ||
       (day.status === "missing_out" && day.work_date < todayVn),
   );
-  const flagged = (list?.events ?? []).filter((event) => event.suspected_proxy);
+  const flagged = focus && focus !== "proxy" ? [] : (list?.events ?? []).filter((event) => event.suspected_proxy);
   const recent = (list?.events ?? []).slice(0, 40);
-  const pendingDevices = devices.filter((device) => device.status === "pending");
+  const pendingDevices = focus && focus !== "devices" ? [] : devices.filter((device) => device.status === "pending");
   const activeDevices = devices.filter((device) => device.status === "active");
 
   const [approveDay, setApproveDay] = useState<PayrollAttendanceAdminDay | null>(null);
@@ -232,6 +233,8 @@ export function GpsAttendanceAdmin({ employees }: GpsAttendanceAdminProps) {
         changes={changesQuery.data ?? []}
       />
 
+      {focus && !admin.attendanceQuery.isLoading && !admin.devicesQuery.isLoading && !admin.attendanceQuery.error && !admin.devicesQuery.error &&
+        !pendingDays.length && !flagged.length && !pendingDevices.length && <p className="text-sm">Không còn việc trong bộ lọc này.</p>}
       {(pendingDays.length > 0 || flagged.length > 0 || pendingDevices.length > 0) && (
         <CollapsibleSection
           tone="warn"
@@ -243,7 +246,7 @@ export function GpsAttendanceAdmin({ employees }: GpsAttendanceAdminProps) {
             flagged.length ? `${flagged.length} lượt nghi chấm hộ` : null,
             pendingDays.length ? `${pendingDays.length} ngày thiếu giờ` : null,
           ].filter(Boolean).join(" · ")}
-          defaultOpen={pendingDays.length + flagged.length + pendingDevices.length <= 3}
+          defaultOpen={!!focus || pendingDays.length + flagged.length + pendingDevices.length <= 3}
         >
           <div className="space-y-5">
             {pendingDevices.length > 0 && (

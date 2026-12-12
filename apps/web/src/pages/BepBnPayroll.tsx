@@ -10,7 +10,7 @@ export default function BepBnPayroll() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Bảng lương</h1>
         <p className="text-muted-foreground">
-          Upload chấm công, xử lý vấn đề, duyệt, rồi xuất bảng lương Excel hoặc PDF.
+          Theo dõi ca làm, kiểm tra công và duyệt lương theo kỳ.
         </p>
       </div>
       <BepBnPayrollPanel useData={useBepBnData} canEdit={canEditModule("payroll")} canLock={isOwner} />

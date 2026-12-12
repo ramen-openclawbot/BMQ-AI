@@ -47,7 +47,7 @@ const rpc = (name: string, args?: Record<string, unknown>) =>
 interface TodayOverviewProps {
   employees: PayrollEmployee[];
   canEdit: boolean;
-  onGo: (target: TodayTarget) => void;
+  onGo: (target: TodayTarget, filter?:string) => void;
 }
 
 /** One screen for the day: what needs action, the kitchen check-ins and the drivers. */
@@ -130,13 +130,14 @@ export function TodayOverview({ employees, canEdit, onGo }: TodayOverviewProps) 
         <button
           type="button"
           onClick={refresh}
-          className="flex h-8 items-center gap-1.5 rounded-full bg-muted px-3 text-xs font-semibold text-muted-foreground hover:text-foreground"
+          className="flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-muted px-3 text-xs font-semibold text-muted-foreground hover:text-foreground"
           aria-label="Làm mới"
         >
           <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} /> Làm mới
         </button>
       </div>
 
+      <div className={cn("grid items-start gap-3", actions.length > 0 && "xl:grid-cols-[minmax(14rem,0.8fr)_2fr]")}>
       {actions.length > 0 ? (
         <Card className="border-amber-300 bg-amber-50/60 p-1.5" data-today-actions>
           <p className="flex items-center gap-1.5 px-2.5 pb-1 pt-1.5 text-xs font-semibold uppercase tracking-wide text-amber-900">
@@ -147,7 +148,7 @@ export function TodayOverview({ employees, canEdit, onGo }: TodayOverviewProps) 
               <li key={action.key}>
                 <button
                   type="button"
-                  onClick={() => onGo(action.target)}
+                  onClick={() => onGo(action.target, action.key)}
                   className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-sm hover:bg-amber-100/70"
                 >
                   <span>{action.text}</span>
@@ -159,7 +160,7 @@ export function TodayOverview({ employees, canEdit, onGo }: TodayOverviewProps) 
         </Card>
       ) : null}
 
-      <div className="grid items-start gap-3 lg:grid-cols-2">
+      <div className="grid min-w-0 items-start gap-3 lg:grid-cols-2">
       {canEdit ? (
         <Block
           icon={<ChefHat className="h-4 w-4" />}
@@ -225,6 +226,7 @@ export function TodayOverview({ employees, canEdit, onGo }: TodayOverviewProps) 
         </button>
       </Block>
       </div>
+    </div>
     </div>
   );
 }

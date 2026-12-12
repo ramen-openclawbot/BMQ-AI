@@ -118,7 +118,7 @@ const rpc = (name: string, args?: Record<string, unknown>) =>
 
 type View = "today" | "assign" | "month";
 
-export function DeliveryAdmin({ employees, canEdit }: { employees: PayrollEmployee[]; canEdit: boolean }) {
+export function DeliveryAdmin({ employees, canEdit, onlyUnassigned }: { onlyUnassigned?:boolean; employees: PayrollEmployee[]; canEdit: boolean }) {
   const [view, setView] = useState<View>("today");
   const drivers = useMemo(
     () => employees.filter((employee) => employee.employmentType === "delivery" || employee.group === "Giao hàng"),
@@ -152,7 +152,7 @@ export function DeliveryAdmin({ employees, canEdit }: { employees: PayrollEmploy
           Chưa có tài xế trong Hồ sơ nhân viên. Thêm nhân viên nhóm <b>Giao hàng</b> để phân công điểm và tính công.
         </p>
       ) : null}
-      {view === "today" ? <TodayView drivers={drivers} canEdit={canEdit} /> : null}
+      {view === "today" ? <TodayView onlyUnassigned={onlyUnassigned} drivers={drivers} canEdit={canEdit} /> : null}
       {view === "assign" ? <AssignView drivers={drivers} canEdit={canEdit} /> : null}
       {view === "month" ? <MonthView drivers={drivers} /> : null}
     </div>
@@ -161,7 +161,7 @@ export function DeliveryAdmin({ employees, canEdit }: { employees: PayrollEmploy
 
 /* ------------------------------------------------------------------ today */
 
-function TodayView({ drivers, canEdit }: { drivers: PayrollEmployee[]; canEdit: boolean }) {
+function TodayView({ drivers, canEdit, onlyUnassigned }: { onlyUnassigned?:boolean; drivers: PayrollEmployee[]; canEdit: boolean }) {
   const today = ictToday();
   const [date, setDate] = useState(today);
   const [photoTask, setPhotoTask] = useState<AdminTask | null>(null);
@@ -188,7 +188,7 @@ function TodayView({ drivers, canEdit }: { drivers: PayrollEmployee[]; canEdit: 
     onError: (error) => toast({ title: "Không tạo lại được", description: error instanceof Error ? error.message : "", variant: "destructive" }),
   });
 
-  const tasks = (tasksQuery.data ?? []).filter((task) => task.status !== "cancelled");
+  const tasks = (tasksQuery.data ?? []).filter((task) => task.status !== "cancelled" && (!onlyUnassigned || !task.employee_code));
   const done = tasks.filter((task) => task.status === "completed");
   const unassigned = tasks.filter((task) => !task.employee_code);
   const nameByCode = new Map(drivers.map((driver) => [driver.code, driver.name]));
@@ -213,7 +213,7 @@ function TodayView({ drivers, canEdit }: { drivers: PayrollEmployee[]; canEdit: 
               <ChevronRight className="h-4 w-4" />
             </Button>
           </CardTitle>
-          <CardDescription>Danh sách tự tạo lúc 00:05 từ đơn đại lý và cập nhật mỗi 10 phút.</CardDescription>
+          <CardDescription>{onlyUnassigned ? "Chỉ hiện điểm chưa có tài xế" : "Danh sách tự tạo lúc 00:05 từ đơn đại lý và cập nhật mỗi 10 phút."}</CardDescription>
         </div>
         <div className="flex flex-wrap gap-2">
           {date !== today ? <Button variant="outline" size="sm" onClick={() => setDate(today)}>Về hôm nay</Button> : null}
@@ -885,11 +885,21 @@ function MonthView({ drivers }: { drivers: PayrollEmployee[] }) {
         ) : codes.length === 0 ? (
           <p className="text-sm text-muted-foreground">Chưa có công giao hàng trong tháng này.</p>
         ) : (
-          <div className="overflow-x-auto">
+          <div>
+            <div className="space-y-3 md:hidden">{codes.map(code=>{
+              const driver=nameByCode.get(code);
+              const values=days.map(day=>({day,units:byKey.get(code+"|"+month+"-"+String(day).padStart(2,"0"))??0})).filter(v=>v.units!==0);
+              return <article key={code} className="space-y-2 rounded-xl border p-3 text-sm">
+                <strong>{driver?.name ?? code}</strong>
+                <p>{driver && !driver.deliveryUnitBase ? "Lương cố định" : fmt.format(values.reduce((sum,v)=>sum+v.units,0))+" công"}</p>
+                <div className="flex flex-wrap gap-2">{values.map(v=><span className="rounded-md bg-muted px-2 py-1 text-xs" key={v.day}>Ngày {v.day}: {fmt.format(v.units)}</span>)}</div>
+              </article>
+            })}</div>
+            <div className="hidden max-h-[65vh] overflow-auto md:block">
             <table className="w-full min-w-[1000px] table-fixed text-center text-xs tabular-nums" data-delivery-month>
-              <thead>
+              <thead className="sticky top-0 z-20 bg-card">
                 <tr className="border-b text-muted-foreground">
-                  <th className="w-36 px-1 py-2 text-left font-medium">Tài xế</th>
+                  <th className="sticky left-0 bg-card w-36 px-1 py-2 text-left font-medium">Tài xế</th>
                   {days.map((day) => <th key={day} className="px-0.5 py-2 font-medium">{day}</th>)}
                   <th className="w-28 px-1 py-2 text-right font-medium">Tổng</th>
                 </tr>
@@ -902,7 +912,7 @@ function MonthView({ drivers }: { drivers: PayrollEmployee[] }) {
                   const total = values.reduce((a, b) => a + b, 0);
                   return (
                     <tr key={code} className="border-b last:border-0">
-                      <td className="truncate px-1 py-2 text-left text-sm font-semibold">{driver?.name ?? code}</td>
+                      <td className="sticky left-0 bg-card truncate px-1 py-2 text-left text-sm font-semibold">{driver?.name ?? code}</td>
                       {values.map((value, i) => (
                         <td key={i} className={cn("px-0.5 py-2", value === 0 && "text-muted-foreground/40")}>{value === 0 ? "·" : fmt.format(value)}</td>
                       ))}
@@ -911,7 +921,7 @@ function MonthView({ drivers }: { drivers: PayrollEmployee[] }) {
                   );
                 })}
               </tbody>
-            </table>
+            </table></div>
           </div>
         )}
       </CardContent>

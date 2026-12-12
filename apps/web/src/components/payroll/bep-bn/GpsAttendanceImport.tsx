@@ -99,8 +99,7 @@ export function GpsAttendanceImportCard({ data, canEdit, approved }: { data: Bep
           <MapPin className="h-4 w-4" /> Lấy chấm công GPS
         </CardTitle>
         <CardDescription>
-          GPS được ưu tiên: ngày GPS đủ giờ vào và ra sẽ thay dòng máy chấm công cùng ngày (dòng máy đủ hai giờ chỉ bị thay khi GPS cũng đủ hai giờ). File máy bổ sung những ngày không có GPS. Hệ thống tự lấy mỗi sáng 05:10 cho kỳ chưa duyệt; chỉ lấy
-          những ngày đã kết thúc (đến hết hôm qua).
+          GPS đủ giờ được ưu tiên. Tự lấy lúc 05:10 cho các ngày đã kết thúc của kỳ chưa duyệt.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
@@ -111,14 +110,14 @@ export function GpsAttendanceImportCard({ data, canEdit, approved }: { data: Bep
         ) : nothingYet ? (
           <p className="text-muted-foreground">Kỳ này chưa có ngày nào kết thúc để lấy.</p>
         ) : (
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
             <div className="space-y-1.5">
               <Label htmlFor="gps-from">Từ ngày</Label>
-              <Input id="gps-from" type="date" value={from} min={data.period.dateFrom} max={lastDay} onChange={(e) => { setFrom(e.target.value); setPreview(null); }} className="sm:w-44" />
+              <Input id="gps-from" type="date" value={from} min={data.period.dateFrom} max={lastDay} onChange={(e) => { setFrom(e.target.value); setPreview(null); }} className="sm:w-40" />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="gps-to">Đến ngày</Label>
-              <Input id="gps-to" type="date" value={to} min={data.period.dateFrom} max={lastDay} onChange={(e) => { setTo(e.target.value); setPreview(null); }} className="sm:w-44" />
+              <Input id="gps-to" type="date" value={to} min={data.period.dateFrom} max={lastDay} onChange={(e) => { setTo(e.target.value); setPreview(null); }} className="sm:w-40" />
             </div>
             <Button variant="outline" className="gap-2" disabled={!rangeOk || busy !== null} onClick={() => void runPreview()} data-gps-preview>
               {busy === "preview" ? <Loader2 className="h-4 w-4 animate-spin" /> : <CalendarRange className="h-4 w-4" />} Xem trước

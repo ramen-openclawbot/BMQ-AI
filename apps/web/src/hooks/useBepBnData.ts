@@ -4,7 +4,7 @@
 // with the QA fixture without touching the panel. Reads and writes go through
 // src/lib/payroll-bn/db-client.ts; every write invalidates the related queries.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
@@ -38,11 +38,25 @@ import {
   upsertIssueReview,
 } from "@/lib/payroll-bn/db-client.ts";
 import type { BepBnClient } from "@/lib/payroll-bn/db-client.ts";
+import { detectAnomalies } from "@/lib/payroll-bn/anomalies.ts";
 import { suggestCatalogSync } from "@/lib/payroll-bn/catalog-sync.ts";
 import { computePayroll } from "@/lib/payroll-bn/engine.ts";
 import { buildPayrollNotes } from "@/lib/payroll-bn/notes.ts";
 import { buildPayslips } from "@/lib/payroll-bn/payslip.ts";
-import { applyIssueReviews } from "@/lib/payroll-bn/issue-review.ts";
+import { applyIssueReviews, reviewKey } from "@/lib/payroll-bn/issue-review.ts";
+import {
+  createReviewFreshReader,
+  issueReviewPanelState as getIssueReviewPanelState,
+  reloadIssueReviewData,
+  runIssueReviewWrite,
+  shouldSyncGpsOnOpen,
+  summarizePendingIssues,
+} from "@/lib/payroll-bn/review-selection.ts";
+import type {
+  ReviewFreshReader,
+  ReviewQuerySnapshot,
+} from "@/lib/payroll-bn/review-selection.ts";
+import type { IssueReview } from "@/lib/payroll-bn/issue-review.ts";
 import { ADJUSTMENT_LABELS } from "@/components/payroll/bep-bn/format";
 import type {
   BepBnAdjustmentInput,
@@ -75,10 +89,33 @@ const publishedCountQueryKey = (periodId: string) =>
   ["payroll-bn", "published-count", periodId] as const;
 // Must match GpsAttendanceImport.tsx's local summary key.
 const SCHEDULE_SUMMARY_QUERY_KEY = "payroll-bn-schedule-summary";
+const RETRY_SETTLE_MAX_MS = 5_000;
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   return "Không tải được dữ liệu. Vui lòng thử lại.";
+}
+
+function isBrowserOffline(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
+function toReviewSnapshot<T>(
+  state:
+    | {
+        status: "pending" | "error" | "success";
+        fetchStatus?: "fetching" | "paused" | "idle";
+        data?: T;
+        error?: unknown;
+      }
+    | undefined,
+): ReviewQuerySnapshot<T> {
+  return {
+    status: state?.status ?? "pending",
+    fetchStatus: state?.fetchStatus,
+    data: state?.data,
+    error: state?.error ?? null,
+  };
 }
 
 interface PreviousPayroll {
@@ -96,6 +133,88 @@ export const useBepBnData: UseBepBnData = (periodId) => {
   const gpsSyncedPeriodsRef = useRef<Set<string>>(new Set());
   // Periods whose GPS sync is still running; approve/lock must not race it.
   const gpsSyncPendingRef = useRef<Set<string>>(new Set());
+  // A retry opens the period in read-only mode. GPS stays off for that whole
+  // open, even if data arrives late, permissions change or the component
+  // re-renders. It clears only when a different period is opened.
+  const gpsSuppressedOpenPeriodRef = useRef<string | null>(null);
+  const gpsSuppressNextOpenRef = useRef(false);
+  const [gpsSuppressedPeriod, setGpsSuppressedPeriod] = useState<string | null>(null);
+  // Same decision returns the pending write instead of sending it twice.
+  const reviewWritesRef = useRef(new Map<string, { payload: string; promise: Promise<void> }>());
+  const gpsAttemptedOpenRef = useRef<string | null>(null);
+  const reviewRetryInFlightRef = useRef<string | null>(null);
+  const reviewRetrySettlingRef = useRef<Set<string>>(new Set());
+  const reviewRetryPromiseRef = useRef<Promise<void> | null>(null);
+  const reviewRetryKeyRef = useRef<string | null>(null);
+  const [reviewRetryInFlight, setReviewRetryInFlight] = useState(false);
+  const [reviewRetrySettling, setReviewRetrySettling] = useState(false);
+  const [retryError, setRetryError] = useState<{
+    periodId: string | null;
+    message: string;
+  } | null>(null);
+  const reviewRetrySettleTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map(),
+  );
+  const isQueryLoading = (query: { isPending: boolean; fetchStatus: string }) =>
+    query.isPending && query.fetchStatus !== "idle";
+  const canEditPayroll = canEditModule("payroll");
+  const canEditPayrollRef = useRef(canEditPayroll);
+  canEditPayrollRef.current = canEditPayroll;
+  // The async write barrier must see the latest selection/permission, not the
+  // values captured when the click started.
+  const selectedPeriodIdRef = useRef(periodId);
+  selectedPeriodIdRef.current = periodId;
+  const readFreshRef = useRef<ReviewFreshReader | null>(null);
+  if (!readFreshRef.current) {
+    readFreshRef.current = createReviewFreshReader(async (id) => {
+      const [periodData, reviews] = await Promise.all([
+        loadPeriodData(client, id),
+        listIssueReviews(client, id),
+      ]);
+      return { periodData, reviews };
+    });
+  }
+
+  const markGpsSuppressedPeriod = (periodId: string | null) => {
+    gpsSuppressedOpenPeriodRef.current = periodId;
+    setGpsSuppressedPeriod(periodId);
+  };
+
+  const beginRetrySettling = (retryKey: string) => {
+    reviewRetrySettlingRef.current.add(retryKey);
+    setReviewRetrySettling(true);
+    const existing = reviewRetrySettleTimersRef.current.get(retryKey);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      reviewRetrySettleTimersRef.current.delete(retryKey);
+      reviewRetrySettlingRef.current.delete(retryKey);
+      setReviewRetrySettling(reviewRetrySettlingRef.current.size > 0);
+    }, RETRY_SETTLE_MAX_MS);
+    reviewRetrySettleTimersRef.current.set(retryKey, timer);
+  };
+
+  useEffect(() => {
+    const timers = reviewRetrySettleTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+
+  // A different period is a normal open. Keep the read-only suppression while
+  // the retried/auto-selected period remains open.
+  useEffect(() => {
+    if (gpsAttemptedOpenRef.current !== periodId) gpsAttemptedOpenRef.current = null;
+    if (gpsSuppressNextOpenRef.current && periodId !== null) {
+      gpsSuppressNextOpenRef.current = false;
+      markGpsSuppressedPeriod(periodId);
+      return;
+    }
+    const suppressed = gpsSuppressedOpenPeriodRef.current;
+    if (suppressed !== null && suppressed !== periodId) {
+      markGpsSuppressedPeriod(null);
+    }
+  }, [periodId]);
 
   // The list RPC allows owner, payroll edit and salary_cash view/edit. Do not
   // send it for roles that would only receive insufficient_privilege.
@@ -140,20 +259,48 @@ export const useBepBnData: UseBepBnData = (periodId) => {
 
   const periodData = dataQuery.data;
 
+  // Reused by the panel count and the write barrier. summarizePendingIssues
+  // de-duplicates by issueKey after excluding persisted decisions.
+  const periodAnomalies = useMemo(() => {
+    if (!periodData) return [];
+    return detectAnomalies({
+      period: periodData.period,
+      employees: periodData.employees,
+      rows: periodData.rows,
+    });
+  }, [periodData]);
+
   // When an editor opens a draft period whose attendance is not approved yet,
   // fill the GPS days that are still missing (up to yesterday ICT). Once per
   // period per page session; failures only warn and never block the page.
   useEffect(() => {
-    if (!periodId || !periodData || !canEditModule("payroll")) return;
-    if (periodData.period.status !== "draft" || periodData.attendanceApprovedAt !== null) return;
-    if (gpsSyncedPeriodsRef.current.has(periodId)) return;
+    if (!periodId || !periodData) return;
+    // A retry opens the period in read-only mode: never turn a late data
+    // arrival, permission change or re-render of that same open into a GPS
+    // write. Only a different period (a normal open) clears this.
+    if (gpsSuppressedOpenPeriodRef.current === periodId || gpsAttemptedOpenRef.current === periodId) return;
+    if (
+      !shouldSyncGpsOnOpen({
+        periodId,
+        data: periodData,
+        canEdit: canEditModule("payroll"),
+        alreadySynced: gpsSyncedPeriodsRef.current.has(periodId),
+        pending: gpsSyncPendingRef.current.has(periodId),
+        suppressed: false,
+      })
+    ) {
+      return;
+    }
 
     const syncedPeriodId = periodId;
-    gpsSyncedPeriodsRef.current.add(syncedPeriodId);
+    gpsAttemptedOpenRef.current = periodId;
     gpsSyncPendingRef.current.add(syncedPeriodId);
     void (async () => {
       try {
         const insertedRows = await syncGpsAttendanceForPeriod(client, syncedPeriodId);
+        // Mark only after a successful RPC, so a transient failure is retried
+        // on a later open, not on each refresh of this open.
+        gpsSyncedPeriodsRef.current.add(syncedPeriodId);
         if (insertedRows > 0) {
           // Invalidate the period that actually received rows, even if the
           // user has switched to another period while the RPC was running.
@@ -223,6 +370,54 @@ export const useBepBnData: UseBepBnData = (periodId) => {
     retry: 1,
   });
 
+  const pendingSummary = useMemo(() => {
+    if (!periodData) return null;
+    return summarizePendingIssues(periodAnomalies, issueReviewsQuery.data ?? []);
+  }, [issueReviewsQuery.data, periodAnomalies, periodData]);
+  const pendingIssueCount =
+    issueReviewsQuery.data !== undefined ? (pendingSummary?.pending ?? null) : null;
+
+  useEffect(() => {
+    if (!retryError) return;
+    if (retryError.periodId !== null && retryError.periodId !== periodId) return;
+    if (
+      periodsQuery.isSuccess &&
+      (retryError.periodId === null ||
+        (dataQuery.isSuccess && issueReviewsQuery.isSuccess))
+    ) {
+      setRetryError(null);
+    }
+  }, [
+    dataQuery.isSuccess,
+    issueReviewsQuery.isSuccess,
+    periodId,
+    periodsQuery.isSuccess,
+    retryError,
+  ]);
+
+  // A timed-out retry may leave a fetch running; keep the retrying contract
+  // true until every enabled read has actually settled.
+  useEffect(() => {
+    if (!reviewRetrySettling) return;
+    if (
+      !periodsQuery.isFetching &&
+      !dataQuery.isFetching &&
+      !issueReviewsQuery.isFetching
+    ) {
+      for (const timer of reviewRetrySettleTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      reviewRetrySettleTimersRef.current.clear();
+      reviewRetrySettlingRef.current.clear();
+      setReviewRetrySettling(false);
+    }
+  }, [
+    dataQuery.isFetching,
+    issueReviewsQuery.isFetching,
+    periodsQuery.isFetching,
+    reviewRetrySettling,
+  ]);
+
   const contactsQuery = useQuery({
     queryKey: contactsQueryKey,
     queryFn: () => fetchEmployeeContacts(client),
@@ -259,6 +454,8 @@ export const useBepBnData: UseBepBnData = (periodId) => {
   };
 
   const invalidatePeriod = (id: string) => {
+    // A write/refetch means the shared fresh-read snapshot may be pre-write.
+    readFreshRef.current?.clear(id);
     void queryClient.invalidateQueries({ queryKey: ["payroll-bn", "period", id] });
     // Imports can delete reviews server-side (replaced GPS/blank rows).
     void queryClient.invalidateQueries({ queryKey: ["payroll-bn", "issue-reviews", id] });
@@ -405,8 +602,16 @@ export const useBepBnData: UseBepBnData = (periodId) => {
     mutationFn: (variables: { periodId: string; input: BepBnIssueReviewInput }) =>
       upsertIssueReview(client, variables.periodId, variables.input),
     onSuccess: (_result, variables) => {
+      // Only bridge the refetch gap with a confirmed write, never bypass a later server change.
+      const saved: IssueReview = { ...variables.input, note: variables.input.note?.trim() || null };
+      queryClient.setQueryData<IssueReview[]>(issueReviewsQueryKey(variables.periodId), (rows) =>
+        rows && [...rows.filter((row) => reviewKey(row) !== reviewKey(saved)), saved],
+      );
       invalidatePeriod(variables.periodId);
       invalidateReviews(variables.periodId);
+    },
+    onError: (_error, variables) => {
+      readFreshRef.current?.clear(variables.periodId);
     },
   });
 
@@ -534,10 +739,181 @@ export const useBepBnData: UseBepBnData = (periodId) => {
     onSuccess: () => invalidateShifts(),
   });
 
+  const periodsError = periodsQuery.error ? errorMessage(periodsQuery.error) : null;
+  const dataError = periodId && dataQuery.error ? errorMessage(dataQuery.error) : null;
+  const reviewsError = periodId && issueReviewsQuery.error ? errorMessage(issueReviewsQuery.error) : null;
+  const retryErrorForPanel =
+    retryError &&
+    (retryError.periodId === null || retryError.periodId === periodId)
+      ? retryError.message
+      : null;
+  const reviewsHaveData = issueReviewsQuery.data !== undefined;
+  const issueReviewPanelStatus = getIssueReviewPanelState({
+    periodSelected: Boolean(periodId),
+    periodsLoading: isQueryLoading(periodsQuery),
+    periodsLoaded: periodsQuery.isSuccess,
+    periodsError,
+    dataLoading: Boolean(periodId) && isQueryLoading(dataQuery),
+    dataError,
+    dataLoaded: Boolean(periodId) && dataQuery.isSuccess,
+    reviewsLoading: Boolean(periodId) && isQueryLoading(issueReviewsQuery),
+    reviewsLoaded: Boolean(periodId) && issueReviewsQuery.isSuccess,
+    reviewsError: reviewsError ?? retryErrorForPanel,
+    issueCount: pendingIssueCount,
+  });
+
+  const reviewIssue = (id: string, input: BepBnIssueReviewInput): Promise<void> => {
+    const writeKey = JSON.stringify([id, reviewKey(input)]);
+    const payload = JSON.stringify([input.decision, input.note ?? null]);
+    const existing = reviewWritesRef.current.get(writeKey);
+    if (existing) {
+      return existing.payload === payload ? existing.promise :
+        Promise.reject(new Error("Đang lưu quyết định khác cho dòng này. Vui lòng kiểm tra lại sau khi lưu."));
+    }
+    const promise = (async () => {
+      const result = await runIssueReviewWrite(id, input, {
+        getSelectedPeriodId: () => selectedPeriodIdRef.current,
+        canEdit: () => canEditPayrollRef.current,
+        isOffline: isBrowserOffline,
+        isRetrying: (targetId) =>
+          reviewRetrySettlingRef.current.has(targetId) ||
+          reviewRetryInFlightRef.current === targetId,
+        isGpsPending: (targetId) => gpsSyncPendingRef.current.has(targetId),
+        getPeriods: () =>
+          toReviewSnapshot(
+            queryClient.getQueryState<BepBnPeriodSummary[]>(PERIODS_QUERY_KEY),
+          ),
+        getPeriodData: (targetId) =>
+          toReviewSnapshot(
+            queryClient.getQueryState<BepBnPeriodData | null>(periodQueryKey(targetId)),
+          ),
+        getReviews: (targetId) =>
+          toReviewSnapshot(
+            queryClient.getQueryState<IssueReview[]>(issueReviewsQueryKey(targetId)),
+          ),
+        readFresh: readFreshRef.current!,
+        writeReview: (targetId, decision) =>
+          reviewMutation.mutateAsync({ periodId: targetId, input: decision }),
+        invalidate: (targetId) => invalidatePeriod(targetId),
+      });
+      if (result.ok === false) throw new Error(result.message);
+    })();
+    const cleanup = () => {
+      if (reviewWritesRef.current.get(writeKey)?.promise === promise) {
+        reviewWritesRef.current.delete(writeKey);
+      }
+    };
+    reviewWritesRef.current.set(writeKey, { payload, promise });
+    void promise.then(cleanup, cleanup);
+    return promise;
+  };
+
+  const runRetry = async (): Promise<void> => {
+    const retryPeriodId = periodId;
+    const retryKey = retryPeriodId ?? "none";
+    setRetryError(null);
+    if (isBrowserOffline()) {
+      const message = "Đang ngoại tuyến. Vui lòng kết nối mạng rồi thử lại.";
+      setRetryError({ periodId: retryPeriodId, message });
+      throw new Error(message);
+    }
+    reviewRetryInFlightRef.current = retryKey;
+    setReviewRetryInFlight(true);
+    // This open is read-only for GPS purposes. Keep the flag until another
+    // period is opened; do not expire it on a timer or clear it on re-render.
+    if (retryPeriodId) markGpsSuppressedPeriod(retryPeriodId);
+    else gpsSuppressNextOpenRef.current = true;
+
+    const cancelReads = (kind?: "periods" | "periodData" | "reviews") => {
+      if (!kind || kind === "periods") {
+        void queryClient.cancelQueries({ queryKey: PERIODS_QUERY_KEY });
+      }
+      if (retryPeriodId) {
+        if (!kind || kind === "periodData") {
+          void queryClient.cancelQueries({ queryKey: periodQueryKey(retryPeriodId) });
+        }
+        if (!kind || kind === "reviews") {
+          void queryClient.cancelQueries({ queryKey: issueReviewsQueryKey(retryPeriodId) });
+        }
+      }
+    };
+
+    try {
+      await reloadIssueReviewData(
+        retryPeriodId,
+        {
+          readPeriods: async () => {
+            const list = await periodsQuery.refetch({ throwOnError: true });
+            if (!retryPeriodId && !list.data?.length) gpsSuppressNextOpenRef.current = false;
+          },
+          readPeriodData: async () => {
+            await dataQuery.refetch({ throwOnError: true });
+          },
+          readReviews: async () => {
+            await issueReviewsQuery.refetch({ throwOnError: true });
+          },
+        },
+        { timeoutMs: 15_000, onTimeout: cancelReads },
+      );
+      setRetryError(null);
+    } catch (error) {
+      // A timeout can leave the underlying refetch alive. Read the current
+      // query state (not the stale render result), cancel that attempt's keys
+      // and keep the retrying banner only until those reads settle.
+      const isFetching = (key: readonly unknown[]): boolean =>
+        queryClient.getQueryState(key)?.fetchStatus === "fetching";
+      if (
+        isFetching(PERIODS_QUERY_KEY) ||
+        (retryPeriodId !== null &&
+          (isFetching(periodQueryKey(retryPeriodId)) ||
+            isFetching(issueReviewsQueryKey(retryPeriodId))))
+      ) {
+        beginRetrySettling(retryKey);
+      }
+      if (retryPeriodId === null) gpsSuppressNextOpenRef.current = false;
+      setRetryError({
+        periodId: retryPeriodId,
+        message:
+          error instanceof Error && error.message
+            ? error.message
+            : "Không tải lại được dữ liệu. Vui lòng thử lại.",
+      });
+      throw error;
+    } finally {
+      if (reviewRetryInFlightRef.current === retryKey) {
+        reviewRetryInFlightRef.current = null;
+      }
+      setReviewRetryInFlight(false);
+    }
+  };
+
+  const retryIssueReviews = (): Promise<void> => {
+    const retryKey = periodId ?? "none";
+    if (reviewRetryPromiseRef.current) {
+      if (reviewRetryKeyRef.current !== retryKey) {
+        return Promise.reject(
+          new Error("Đang thử lại một kỳ khác. Vui lòng đợi hoàn tất rồi thử lại."),
+        );
+      }
+      return reviewRetryPromiseRef.current;
+    }
+    const promise = runRetry();
+    const tracked = promise.finally(() => {
+      if (reviewRetryPromiseRef.current === tracked) {
+        reviewRetryPromiseRef.current = null;
+        reviewRetryKeyRef.current = null;
+      }
+    });
+    reviewRetryPromiseRef.current = tracked;
+    reviewRetryKeyRef.current = retryKey;
+    return tracked;
+  };
+
   return {
     periods: periodsQuery.data ?? [],
-    periodsLoading: periodsQuery.isLoading,
-    periodsError: periodsQuery.error ? errorMessage(periodsQuery.error) : null,
+    periodsLoading: isQueryLoading(periodsQuery),
+    periodsPaused: periodsQuery.fetchStatus === "paused",
+    periodsError,
     currentPeriod: currentPeriodQuery.data ?? null,
     openCurrentPeriod: async () => {
       const result = await openCurrentPeriodMutation.mutateAsync();
@@ -549,17 +925,38 @@ export const useBepBnData: UseBepBnData = (periodId) => {
     },
     // measures is always {}: manual figures are recorded as adjustments.
     data: periodId ? ((dataQuery.data ?? null) as BepBnPeriodData | null) : null,
-    dataLoading: Boolean(periodId) && dataQuery.isLoading,
-    dataError: dataQuery.error ? errorMessage(dataQuery.error) : null,
+    dataLoading: Boolean(periodId) && isQueryLoading(dataQuery),
+    dataPaused: Boolean(periodId) && dataQuery.fetchStatus === "paused",
+    dataError,
     previousEmployees: previousEmployeesQuery.data ?? [],
     previousPayroll: previousPayrollQuery.data?.payroll ?? null,
     previousPeriodCode: previousPayrollQuery.data?.periodCode ?? null,
     issueReviews: issueReviewsQuery.data ?? [],
+    issueReviewsLoading: Boolean(periodId) && isQueryLoading(issueReviewsQuery),
+    issueReviewsPaused: Boolean(periodId) && issueReviewsQuery.fetchStatus === "paused",
+    issueReviewsRetrying:
+      reviewRetryInFlight ||
+      reviewRetrySettling ||
+      (issueReviewsQuery.error !== null &&
+        issueReviewsQuery.error !== undefined &&
+        issueReviewsQuery.isFetching),
+    issueReviewsError: reviewsError,
+    issueReviewsRetryError: retryErrorForPanel,
+    issueReviewsStale:
+      Boolean(periodId) &&
+      issueReviewsQuery.error !== null &&
+      issueReviewsQuery.error !== undefined &&
+      reviewsHaveData,
+    issueReviewsPendingCount: pendingIssueCount,
+    issueReviewsPanelState: issueReviewPanelStatus,
+    gpsSyncSuppressed:
+      Boolean(periodId) && gpsSuppressedPeriod === periodId,
+    retryIssueReviews,
     attendanceApprovedAt: dataQuery.data?.attendanceApprovedAt ?? null,
     importAttendance: (input) => importMutation.mutateAsync(input),
     importFile: (input) => importFileMutation.mutateAsync(input),
     addAdjustment: (id, input) => adjustmentMutation.mutateAsync({ periodId: id, input }),
-    reviewIssue: (id, input) => reviewMutation.mutateAsync({ periodId: id, input }),
+    reviewIssue,
     setAttendanceApproved: (id, approved) => approveMutation.mutateAsync({ periodId: id, approved }),
     setStandardDays: (id, standardDaysByGroup) =>
       standardDaysMutation.mutateAsync({ periodId: id, standardDaysByGroup }),
